@@ -3,6 +3,7 @@ import { approvals } from './access.js';
 import { calendarTools } from './google/calendar-tools.js';
 import { calendarWriteTools } from './google/calendar-write-tools.js';
 import { driveTools } from './google/drive-tools.js';
+import { driveWriteTools } from './google/drive-write-tools.js';
 import { gmailTools } from './google/gmail-tools.js';
 import { gmailWriteTools } from './google/gmail-write-tools.js';
 import { defineTool, type ToolDefinition } from './mcp/types.js';
@@ -44,4 +45,5 @@ export const buildTools: ToolFactory = (ctx) => [
   ...calendarTools(ctx),
   ...calendarWriteTools(ctx),
   ...driveTools(ctx),
+  ...driveWriteTools(ctx),
 ];
