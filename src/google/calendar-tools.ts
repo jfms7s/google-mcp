@@ -1,13 +1,10 @@
-import { calendar, type calendar_v3 } from '@googleapis/calendar';
 import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
-import { clip } from '../text.js';
-import { hasOffset, toRfc3339 } from '../time.js';
 import type { ToolFactory } from '../tools.js';
+import { calendarApi, shapeEvent, zoneConverter } from './calendar-common.js';
 
 const EVENTS_DEFAULT = 50;
 const EVENTS_MAX = 250;
-const DESCRIPTION_MAX = 2_000;
 const DEFAULT_RANGE_MS = 7 * 24 * 3600 * 1000;
 
 const UNTRUSTED_NOTE =
@@ -15,31 +12,8 @@ const UNTRUSTED_NOTE =
 
 const readOnly = { readOnlyHint: true, openWorldHint: true } as const;
 
-type Event = calendar_v3.Schema$Event;
-
 const clamp = (value: number | undefined, fallback: number, max: number): number =>
   Math.min(Math.max(Math.trunc(value ?? fallback), 1), max);
-
-/** The start or end of an event: a dateTime, or a plain date for all-day events. */
-const when = (t: calendar_v3.Schema$EventDateTime | undefined): string =>
-  t?.dateTime ?? t?.date ?? '';
-
-function shapeEvent(e: Event, calendarId: string) {
-  return {
-    id: e.id,
-    calendar_id: calendarId,
-    summary: e.summary ?? '',
-    start: when(e.start ?? undefined),
-    end: when(e.end ?? undefined),
-    all_day: Boolean(e.start?.date),
-    location: e.location ?? '',
-    organizer: e.organizer?.email ?? '',
-    attendees: (e.attendees ?? []).map((a) => ({ email: a.email, response: a.responseStatus })),
-    description: clip(e.description ?? '', 0, DESCRIPTION_MAX).text,
-    html_link: e.htmlLink ?? '',
-    recurring_event_id: e.recurringEventId ?? null,
-  };
-}
 
 const rangeInput = {
   calendar_id: z.string().optional().describe('Calendar id (default "primary")'),
@@ -64,23 +38,8 @@ const rangeInput = {
 };
 
 export const calendarTools: ToolFactory = (ctx): ToolDefinition[] => {
-  // @googleapis/calendar bundles its own google-auth-library copy, so the types differ
-  // even though the object is the same kind of client.
-  const api = calendar({
-    version: 'v3',
-    auth: ctx.auth as unknown as calendar_v3.Options['auth'],
-  });
-
-  // Each MCP request builds its tools fresh, so this is fetched at most once per request.
-  let zone: Promise<string> | undefined;
-  const timeZone = (): Promise<string> =>
-    (zone ??= api.calendarList
-      .get({ calendarId: 'primary' })
-      .then((r) => r.data.timeZone ?? 'UTC'));
-
-  /** Converts a time, fetching the person's time zone only when the input has no offset. */
-  const convert = async (input: string): Promise<string> =>
-    toRfc3339(input, hasOffset(input) ? 'UTC' : await timeZone());
+  const api = calendarApi(ctx.auth);
+  const { timeZone, convert } = zoneConverter(api);
 
   type Range = {
     calendar_id?: string;

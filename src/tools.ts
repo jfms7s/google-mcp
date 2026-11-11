@@ -1,6 +1,7 @@
 import type { OAuth2Client } from 'google-auth-library';
 import { approvals } from './access.js';
 import { calendarTools } from './google/calendar-tools.js';
+import { calendarWriteTools } from './google/calendar-write-tools.js';
 import { driveTools } from './google/drive-tools.js';
 import { gmailTools } from './google/gmail-tools.js';
 import { gmailWriteTools } from './google/gmail-write-tools.js';
@@ -41,5 +42,6 @@ export const buildTools: ToolFactory = (ctx) => [
   ...gmailTools(ctx),
   ...gmailWriteTools(ctx),
   ...calendarTools(ctx),
+  ...calendarWriteTools(ctx),
   ...driveTools(ctx),
 ];
