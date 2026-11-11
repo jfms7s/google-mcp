@@ -1,0 +1,36 @@
+{
+  "id": "m1",
+  "threadId": "t1",
+  "internalDate": "1000",
+  "labelIds": ["INBOX"],
+  "snippet": "Hello snippet",
+  "payload": {
+    "mimeType": "multipart/mixed",
+    "headers": [
+      { "name": "From", "value": "Ann <ann@example.com>" },
+      { "name": "To", "value": "me@example.com" },
+      { "name": "Cc", "value": "bob@example.com" },
+      { "name": "Subject", "value": "Plans" },
+      { "name": "Date", "value": "Mon, 3 Nov 2026 10:00:00 +0000" }
+    ],
+    "parts": [
+      {
+        "mimeType": "multipart/alternative",
+        "parts": [
+          { "mimeType": "text/plain", "body": { "data": "UGxhaW4gYm9keQ" } },
+          { "mimeType": "text/html", "body": { "data": "PHA-SFRNTCBib2R5PC9wPg" } }
+        ]
+      },
+      {
+        "mimeType": "application/pdf",
+        "filename": "doc.pdf",
+        "body": { "attachmentId": "att-pdf", "size": 1234 }
+      },
+      {
+        "mimeType": "text/csv",
+        "filename": "t.csv",
+        "body": { "attachmentId": "att-csv", "size": 7 }
+      }
+    ]
+  }
+}

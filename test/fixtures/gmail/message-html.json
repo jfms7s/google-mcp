@@ -1,0 +1,9 @@
+{
+  "id": "m2",
+  "threadId": "t2",
+  "payload": {
+    "mimeType": "text/html",
+    "headers": [{ "name": "Subject", "value": "Html only" }],
+    "body": { "data": "PHA-SGVsbG8gPGI-d29ybGQ8L2I-PC9wPg" }
+  }
+}
