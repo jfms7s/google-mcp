@@ -46,6 +46,23 @@ describe('tool registry', () => {
     expect(withConfirm.sort()).toEqual(OUTWARD);
   });
 
+  it('flags exactly the content-replacing tools destructive', () => {
+    const destructive = tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name);
+    expect(destructive.sort()).toEqual(['drive_update_content', 'gmail_update_draft']);
+  });
+
+  it('flags the label, read-state, archive, rename and move tools idempotent', () => {
+    for (const name of [
+      'gmail_modify_labels',
+      'gmail_mark_read',
+      'gmail_archive',
+      'drive_rename',
+      'drive_move',
+    ]) {
+      expect(tools.find((t) => t.name === name)?.annotations.idempotentHint, name).toBe(true);
+    }
+  });
+
   it('has no tool that deletes or trashes', () => {
     for (const tool of tools) expect(tool.name).not.toMatch(/delete|trash/);
   });
