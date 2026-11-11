@@ -175,6 +175,56 @@ describe('gmail_modify_labels', () => {
     expect(seen.batch).toEqual([]);
   });
 
+  it('a failing thread stops new calls, waits for those in flight and says what changed', async () => {
+    const seen = mock();
+    server.use(
+      http.post(`${API}/threads/:id/modify`, async ({ params }) => {
+        seen.threads.push({ id: String(params.id), body: null });
+        if (params.id === 't2') return new HttpResponse(null, { status: 500 });
+        await new Promise((r) => setTimeout(r, 30));
+        return HttpResponse.json({ id: params.id });
+      }),
+    );
+    const ids = Array.from({ length: 8 }, (_, i) => `t${i}`);
+    const { text, isError } = await call('gmail_modify_labels', {
+      thread_ids: ids,
+      add: ['Label_12'],
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(isError).toBe(true);
+    expect(text).toBe(
+      "Google didn't answer clearly; this change may or may not have gone through. Check before trying again. 4 of 8 threads were changed before it stopped; changing labels again is safe.",
+    );
+    // Only the first five were ever requested; none after the failure.
+    expect(seen.threads.map((t) => t.id).sort()).toEqual(['t0', 't1', 't2', 't3', 't4']);
+  });
+
+  it('repeated ids are sent and counted once', async () => {
+    const seen = mock();
+    const messages = await call('gmail_archive', { message_ids: ['m1', 'm1', 'm2'] });
+    expect(JSON.parse(messages.text)).toEqual({ modified: 2 });
+    expect(seen.batch).toEqual([{ ids: ['m1', 'm2'], addLabelIds: [], removeLabelIds: ['INBOX'] }]);
+    const threads = await call('gmail_archive', { thread_ids: ['t1', 't1'] });
+    expect(JSON.parse(threads.text)).toEqual({ modified: 1 });
+    expect(seen.threads.map((t) => t.id)).toEqual(['t1']);
+  });
+
+  it('a label named something else whose id is TRASH is refused after resolution', async () => {
+    const seen = mock();
+    server.use(
+      http.get(`${API}/labels`, () =>
+        HttpResponse.json({ labels: [{ id: 'TRASH', name: 'Bin' }] }),
+      ),
+    );
+    const { text, isError } = await call('gmail_modify_labels', {
+      message_ids: ['m1'],
+      add: ['bin'],
+    });
+    expect(isError).toBe(true);
+    expect(text).toBe(TRASH_COPY);
+    expect(seen.batch).toEqual([]);
+  });
+
   it.each([
     ['both', { message_ids: ['m1'], thread_ids: ['t1'] }],
     ['neither', {}],

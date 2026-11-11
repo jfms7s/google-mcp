@@ -4,7 +4,7 @@ import { confirmed, confirmInput } from '../confirm.js';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
 import { clip } from '../text.js';
 import type { ToolFactory } from '../tools.js';
-import { InvalidInput } from './errors.js';
+import { describeError, InvalidInput, isReauth } from './errors.js';
 import {
   attachmentBytes,
   gmailApi,
@@ -101,22 +101,13 @@ const targetInput = {
 
 const labelAnnotations = { ...write, idempotentHint: true } as const;
 
-/** Runs `fn` over `items` with at most `limit` calls in flight. */
-async function inBatches<T>(items: T[], limit: number, fn: (item: T) => Promise<unknown>) {
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < items.length) await fn(items[next++] as T);
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-}
-
 const draftResult = (data: gmail_v1.Schema$Draft) => ({
   draft_id: data.id,
   message_id: data.message?.id,
   thread_id: data.message?.threadId,
 });
 
-export const gmailWriteTools: ToolFactory = ({ auth, person }): ToolDefinition[] => {
+export const gmailWriteTools: ToolFactory = ({ auth, person, publicUrl }): ToolDefinition[] => {
   const api = gmailApi(auth);
   const from = person.email;
 
@@ -146,7 +137,9 @@ export const gmailWriteTools: ToolFactory = ({ auth, person }): ToolDefinition[]
     add: string[],
     remove: string[],
   ): Promise<{ modified: number }> => {
-    const { message_ids: messageIds, thread_ids: threadIds } = target;
+    // The same id twice would count and change twice.
+    const messageIds = target.message_ids && [...new Set(target.message_ids)];
+    const threadIds = target.thread_ids && [...new Set(target.thread_ids)];
     const hasMessages = messageIds !== undefined && messageIds.length > 0;
     const hasThreads = threadIds !== undefined && threadIds.length > 0;
     if (hasMessages === hasThreads) throw new InvalidInput('Give message_ids or thread_ids.');
@@ -171,9 +164,33 @@ export const gmailWriteTools: ToolFactory = ({ auth, person }): ToolDefinition[]
       return { modified: messageIds.length };
     }
     const threads = threadIds as string[];
-    await inBatches(threads, THREADS_IN_FLIGHT, (id) =>
-      api.users.threads.modify({ userId: ME, id, requestBody: { addLabelIds, removeLabelIds } }),
-    );
+    // After the first failure no new call starts; the ones in flight finish and are counted.
+    let next = 0;
+    let done = 0;
+    let failure: { error: unknown } | undefined;
+    const worker = async (): Promise<void> => {
+      while (failure === undefined && next < threads.length) {
+        const id = threads[next++] as string;
+        try {
+          await api.users.threads.modify({
+            userId: ME,
+            id,
+            requestBody: { addLabelIds, removeLabelIds },
+          });
+          done += 1;
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(THREADS_IN_FLIGHT, threads.length) }, worker));
+    if (failure) {
+      // A revoked grant must still reach the caller as such, so the cached client is dropped.
+      if (isReauth(failure.error)) throw failure.error;
+      throw new InvalidInput(
+        `${describeError(failure.error, publicUrl)} ${done} of ${threads.length} threads were changed before it stopped; changing labels again is safe.`,
+      );
+    }
     return { modified: threads.length };
   };
 
