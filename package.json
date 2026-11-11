@@ -16,7 +16,7 @@
   "description": "MCP server where each allowed person signs in with Google and their clients read their Gmail, Calendar and Drive",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "bin": {
     "google-mcp": "dist/index.js"
@@ -55,7 +55,7 @@
     "@types/better-sqlite3": "^9.6.0",
     "@types/express": "^5.0.6",
     "@types/html-to-text": "^9.0.4",
-    "@types/node": "^20.19.43",
+    "@types/node": "^24.19.2",
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9.39.5",
     "msw": "^2.15.0",
