@@ -174,8 +174,14 @@ export function replyRecipients(
   replyAll: boolean,
 ): { to: string[]; cc: string[] } {
   const seen = new Set([self.trim().toLowerCase()]);
+  let dropped = false;
   const fresh = (list: string[]): string[] =>
     list.filter((m) => {
+      // A malformed stored address is skipped and never echoed.
+      if (!isAddress(m)) {
+        dropped = true;
+        return false;
+      }
       const key = addressOf(m);
       if (seen.has(key)) return false;
       seen.add(key);
@@ -185,6 +191,11 @@ export function replyRecipients(
   // Replying to your own message, Gmail writes to whoever you wrote to.
   const own = source.length > 0 && source.every((m) => addressOf(m) === self.trim().toLowerCase());
   const to = fresh(own ? splitAddresses(original.to) : source);
+  if (to.length === 0 && dropped) {
+    throw new InvalidInput(
+      "The original message has a sender that isn't an email address; reply to it in Gmail.",
+    );
+  }
   const cc = replyAll
     ? fresh(
         own

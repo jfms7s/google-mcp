@@ -217,6 +217,30 @@ describe('replyRecipients', () => {
   });
 });
 
+describe('replyRecipients with malformed stored addresses', () => {
+  it('reply_all skips a malformed stored cc entry without echoing it', () => {
+    const r = replyRecipients(
+      original({ cc: 'Bad <secret-bad>, Cy <cy@example.com>' }),
+      'me@example.com',
+      true,
+    );
+    expect(r.cc).toEqual(['bob@example.com', 'Cy <cy@example.com>']);
+  });
+
+  it('refuses with generic copy when no valid to remains', () => {
+    let message = '';
+    try {
+      replyRecipients(original({ from: 'Bad <secret-bad>' }), 'me@example.com', false);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe(
+      "The original message has a sender that isn't an email address; reply to it in Gmail.",
+    );
+    expect(message).not.toContain('secret');
+  });
+});
+
 describe('replyRecipients to your own message', () => {
   const sent = original({
     from: 'Me <ME@example.com>',

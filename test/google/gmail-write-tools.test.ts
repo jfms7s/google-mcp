@@ -402,6 +402,7 @@ describe('gmail_send_draft', () => {
       subject: 'Re: Plans',
       attachments: [{ filename: 'a.pdf', mime_type: 'application/pdf', size: 10 }],
       thread_id: 'th1',
+      has_html: false,
     });
     const body = preview['body'] as string;
     expect(body.startsWith('Yes.\n\n> qqq')).toBe(true);
@@ -538,6 +539,55 @@ describe('gmail_reply', () => {
     const { data } = await call('gmail_reply', { message_id: 'orig', body: 'Yes' });
     const body = (data['preview'] as { body: string }).body;
     expect(body.endsWith(`> ${'a'.repeat(20_000)}\n[…quoted text cut]`)).toBe(true);
+  });
+
+  const withHeaders = (headers: Record<string, string>) =>
+    server.use(
+      http.get(ORIG, () =>
+        HttpResponse.json(
+          stored(
+            'orig',
+            'th-orig',
+            { Subject: 'Plans', 'Message-ID': '<orig@mail.example.com>', ...headers },
+            'Shall we?',
+            [],
+          ),
+        ),
+      ),
+    );
+
+  it('reply_all skips a malformed stored cc entry', async () => {
+    withHeaders({
+      From: 'Ann <ann@example.com>',
+      To: 'Me <me@example.com>',
+      Cc: 'Bad <secret-bad>, Cy <cy@example.com>',
+    });
+    const { data, isError } = await call('gmail_reply', {
+      message_id: 'orig',
+      body: 'Yes',
+      reply_all: true,
+    });
+    expect(isError).toBe(false);
+    expect((data['preview'] as { cc: string[] }).cc).toEqual(['Cy <cy@example.com>']);
+  });
+
+  it('a malformed stored sender is refused without echoing it', async () => {
+    withHeaders({ From: 'Bad <secret-bad>', To: 'Me <me@example.com>' });
+    const { text, isError } = await call('gmail_reply', { message_id: 'orig', body: 'Yes' });
+    expect(isError).toBe(true);
+    expect(text).toBe(
+      "The original message has a sender that isn't an email address; reply to it in Gmail.",
+    );
+  });
+
+  it('a malformed caller cc keeps the address copy', async () => {
+    const { text, isError } = await call('gmail_reply', {
+      message_id: 'orig',
+      body: 'Yes',
+      cc: ['nope'],
+    });
+    expect(isError).toBe(true);
+    expect(text).toBe('"nope" isn\'t an email address.');
   });
 
   it('a body over the limit is refused before any request', async () => {
