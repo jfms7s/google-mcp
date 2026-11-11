@@ -52,7 +52,7 @@ const lines = [
   }`,
   `gmail_search           ${count(await call('gmail_search', { query: 'newer_than:1d', page_size: 1 }), 'messages')}`,
   `calendar_list_events   ${count(await call('calendar_list_events', { page_size: 1 }), 'events')}`,
-  `drive_search           ${count(await call('drive_search', { page_size: 1 }), 'files')}`,
+  `drive_search           ${count(await call('drive_search', { q: 'trashed = false', page_size: 1 }), 'files')}`,
 ];
 for (const line of lines) console.log(line);
 await client.close();
