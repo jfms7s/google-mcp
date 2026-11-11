@@ -163,6 +163,10 @@ export const gmailWriteTools: ToolFactory = ({ auth, person }): ToolDefinition[]
             "This draft has attachments; edit it in Gmail so they aren't lost.",
           );
         }
+        // The rewrite is text only, so HTML formatting would be lost.
+        if (draft.hasHtml) {
+          throw new InvalidInput("This draft has formatting; edit it in Gmail so it isn't lost.");
+        }
         const mail: OutgoingMail = { ...draftMail(draft), ...given };
         checkMail(mail, { needRecipient: false });
         const { data } = await api.users.drafts.update({

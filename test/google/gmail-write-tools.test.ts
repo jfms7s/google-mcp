@@ -335,6 +335,28 @@ describe('gmail_update_draft', () => {
     expect(isError).toBe(true);
     expect(text).toBe("This draft has attachments; edit it in Gmail so they aren't lost.");
   });
+
+  it('update_draft refuses a draft with an HTML part', async () => {
+    // The HTML part sits deep in the tree, behind a text/plain part that would win as the body.
+    server.use(
+      http.get(`${API}/drafts/d1`, () =>
+        HttpResponse.json(
+          draft([
+            {
+              partId: '1',
+              mimeType: 'multipart/alternative',
+              parts: [
+                { partId: '1.0', mimeType: 'text/html', body: { data: b64('<b>Old</b> body') } },
+              ],
+            },
+          ]),
+        ),
+      ),
+    );
+    const { text, isError } = await call('gmail_update_draft', { draft_id: 'd1', body: 'x' });
+    expect(isError).toBe(true);
+    expect(text).toBe("This draft has formatting; edit it in Gmail so it isn't lost.");
+  });
 });
 
 describe('gmail_send_draft', () => {

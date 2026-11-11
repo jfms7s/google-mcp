@@ -133,6 +133,8 @@ export type LoadedMessage = {
   inReplyTo: string;
   references: string;
   body: string;
+  /** Whether a text/html body part sits anywhere in the tree (the body above is text only). */
+  hasHtml: boolean;
   attachments: FoundAttachment[];
 };
 
@@ -154,6 +156,7 @@ async function loaded(api: gmail_v1.Gmail, data: gmail_v1.Schema$Message): Promi
     inReplyTo: header(payload, 'In-Reply-To'),
     references: header(payload, 'References'),
     body: await bodyText(api, id, walked),
+    hasHtml: walked.html !== undefined,
     attachments: walked.attachments,
   };
 }
