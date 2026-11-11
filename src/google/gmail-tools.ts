@@ -24,39 +24,76 @@ type Message = gmail_v1.Schema$Message;
 const clamp = (value: number | undefined, fallback: number, max: number): number =>
   Math.min(Math.max(Math.trunc(value ?? fallback), 1), max);
 
-const decode = (data: string): string => Buffer.from(data, 'base64url').toString('utf8');
-
 function header(part: Part | undefined, name: string): string {
   const lower = name.toLowerCase();
   return part?.headers?.find((h) => h.name?.toLowerCase() === lower)?.value ?? '';
 }
 
-type Attachment = { attachment_id: string; filename: string; mime_type: string; size: number };
+type Attachment = {
+  attachment_id: string;
+  part_id: string;
+  filename: string;
+  mime_type: string;
+  size: number;
+};
 
-type Walked = { plain?: string; html?: string; attachments: Attachment[] };
+/** A text body part: inline data, or an attachmentId when Gmail left a large body out of line. */
+type BodyRef = { charset: string; data?: string; attachmentId?: string };
 
-/** Walks the MIME tree, keeping the first text/plain and text/html bodies. */
+type FoundAttachment = Attachment & { charset: string };
+
+type Walked = { plain?: BodyRef; html?: BodyRef; attachments: FoundAttachment[] };
+
+/** What the model sees of an attachment: no internal decoding details. */
+const publicAttachment = (a: FoundAttachment): Attachment => ({
+  attachment_id: a.attachment_id,
+  part_id: a.part_id,
+  filename: a.filename,
+  mime_type: a.mime_type,
+  size: a.size,
+});
+
+function charsetOf(part: Part): string {
+  const match = /charset="?([^";\s]+)"?/i.exec(header(part, 'Content-Type'));
+  return match?.[1] ?? 'utf-8';
+}
+
+/** Decodes bytes with the part's charset, falling back to UTF-8 for unknown labels. */
+function decodeBytes(bytes: Buffer, charset: string): string {
+  try {
+    return new TextDecoder(charset, { fatal: false }).decode(bytes);
+  } catch {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  }
+}
+
+/** Walks the MIME tree, keeping the first usable text/plain and text/html bodies. */
 function walk(part: Part | undefined, found: Walked = { attachments: [] }): Walked {
   if (!part) return found;
-  const mime = part.mimeType ?? '';
-  if (part.body?.attachmentId) {
+  const mime = (part.mimeType ?? '').toLowerCase();
+  const attachmentId = part.body?.attachmentId ?? undefined;
+  const isBody = (mime === 'text/plain' || mime === 'text/html') && !part.filename;
+  if (isBody) {
+    const ref: BodyRef = { charset: charsetOf(part) };
+    if (attachmentId) ref.attachmentId = attachmentId;
+    else if (part.body?.data) ref.data = part.body.data;
+    else return found; // empty part counts as absent
+    if (mime === 'text/plain') found.plain ??= ref;
+    else found.html ??= ref;
+  } else if (attachmentId) {
     found.attachments.push({
-      attachment_id: part.body.attachmentId,
+      attachment_id: attachmentId,
+      part_id: part.partId ?? '',
       filename: part.filename ?? '',
       mime_type: mime,
-      size: part.body.size ?? 0,
+      size: part.body?.size ?? 0,
+      charset: charsetOf(part),
     });
-  } else if (mime.startsWith('multipart/') || part.parts?.length) {
+  } else {
     for (const child of part.parts ?? []) walk(child, found);
-  } else if (part.body?.data !== undefined && part.body.data !== null) {
-    if (mime === 'text/plain') found.plain ??= decode(part.body.data);
-    else if (mime === 'text/html') found.html ??= decode(part.body.data);
   }
   return found;
 }
-
-const bodyText = (walked: Walked): string =>
-  walked.plain ?? (walked.html === undefined ? '' : htmlToPlain(walked.html));
 
 /** Runs `fn` over `items` with at most `limit` calls in flight, keeping order. */
 async function mapLimit<T, R>(
@@ -82,6 +119,26 @@ export const gmailTools: ToolFactory = (ctx): ToolDefinition[] => {
   // even though the object is the same kind of client.
   const api = gmail({ version: 'v1', auth: ctx.auth as unknown as gmail_v1.Options['auth'] });
   const me = 'me';
+
+  async function refText(messageId: string, ref: BodyRef): Promise<string> {
+    let data = ref.data;
+    if (data === undefined && ref.attachmentId) {
+      const res = await api.users.messages.attachments.get({
+        userId: me,
+        messageId,
+        id: ref.attachmentId,
+      });
+      data = res.data.data ?? '';
+    }
+    return decodeBytes(Buffer.from(data ?? '', 'base64url'), ref.charset);
+  }
+
+  /** The text/plain body, else the HTML body converted to text. */
+  async function bodyText(messageId: string, walked: Walked): Promise<string> {
+    if (walked.plain) return refText(messageId, walked.plain);
+    if (walked.html) return htmlToPlain(await refText(messageId, walked.html));
+    return '';
+  }
 
   return [
     defineTool({
@@ -162,7 +219,7 @@ export const gmailTools: ToolFactory = (ctx): ToolDefinition[] => {
       handler: async ({ id, offset, max_chars, trim_quoted }) => {
         const { data } = await api.users.messages.get({ userId: me, id, format: 'full' });
         const walked = walk(data.payload ?? undefined);
-        const text = bodyText(walked);
+        const text = await bodyText(id, walked);
         const body = clip(
           trim_quoted ? trimQuoted(text) : text,
           offset ?? 0,
@@ -180,7 +237,7 @@ export const gmailTools: ToolFactory = (ctx): ToolDefinition[] => {
           body: body.text,
           truncated: body.truncated,
           ...(body.nextOffset === undefined ? {} : { next_offset: body.nextOffset }),
-          attachments: walked.attachments,
+          attachments: walked.attachments.map(publicAttachment),
         };
       },
     }),
@@ -213,7 +270,8 @@ export const gmailTools: ToolFactory = (ctx): ToolDefinition[] => {
         );
         let remaining = clamp(max_chars, THREAD_DEFAULT_CHARS, MAX_CHARS);
         let truncated = false;
-        const messages = ordered.map((m) => {
+        const messages: unknown[] = [];
+        for (const m of ordered) {
           const payload = m.payload ?? undefined;
           const head = {
             id: m.id,
@@ -225,15 +283,25 @@ export const gmailTools: ToolFactory = (ctx): ToolDefinition[] => {
           };
           if (remaining <= 0) {
             truncated = true;
-            return { ...head, body_omitted: true };
+            messages.push({ ...head, body_omitted: true });
+            continue;
           }
           const walked = walk(payload);
-          const text = bodyText(walked);
-          const body = clip(trim_quoted === false ? text : trimQuoted(text), 0, remaining);
+          const text = await bodyText(m.id!, walked);
+          const body = clip(
+            trim_quoted === false ? text : trimQuoted(text),
+            0,
+            remaining,
+            () => 'read this message with gmail_read_message',
+          );
           remaining -= Math.min(remaining, body.nextOffset ?? body.text.length);
           if (body.truncated) truncated = true;
-          return { ...head, body: body.text, attachments: walked.attachments };
-        });
+          messages.push({
+            ...head,
+            body: body.text,
+            attachments: walked.attachments.map(publicAttachment),
+          });
+        }
         return { messages, truncated };
       },
     }),
@@ -258,6 +326,12 @@ export const gmailTools: ToolFactory = (ctx): ToolDefinition[] => {
       inputSchema: {
         message_id: z.string().describe('Message id'),
         attachment_id: z.string().describe('attachment_id from gmail_read_message'),
+        part_id: z
+          .string()
+          .optional()
+          .describe(
+            'part_id from gmail_read_message; used if Google has changed the attachment_id',
+          ),
         offset: z
           .number()
           .int()
@@ -274,15 +348,17 @@ export const gmailTools: ToolFactory = (ctx): ToolDefinition[] => {
       service: 'gmail',
       level: 'read',
       untrusted: true,
-      handler: async ({ message_id, attachment_id, offset, max_chars }) => {
+      handler: async ({ message_id, attachment_id, part_id, offset, max_chars }) => {
         const message = await api.users.messages.get({
           userId: me,
           id: message_id,
           format: 'full',
         });
-        const meta = walk(message.data.payload ?? undefined).attachments.find(
-          (a) => a.attachment_id === attachment_id,
-        );
+        // Gmail can issue new attachment ids on each fetch, so fall back to the part id.
+        const found = walk(message.data.payload ?? undefined).attachments;
+        const meta =
+          found.find((a) => a.attachment_id === attachment_id) ??
+          (part_id ? found.find((a) => a.part_id === part_id) : undefined);
         if (!meta)
           throw Object.assign(new Error('Attachment not found'), { response: { status: 404 } });
         const info = { filename: meta.filename, mime_type: meta.mime_type, size: meta.size };
@@ -293,10 +369,10 @@ export const gmailTools: ToolFactory = (ctx): ToolDefinition[] => {
         const { data } = await api.users.messages.attachments.get({
           userId: me,
           messageId: message_id,
-          id: attachment_id,
+          id: meta.attachment_id,
         });
         const body = clip(
-          decode(data.data ?? ''),
+          decodeBytes(Buffer.from(data.data ?? '', 'base64url'), meta.charset),
           offset ?? 0,
           clamp(max_chars, MESSAGE_DEFAULT_CHARS, MAX_CHARS),
         );

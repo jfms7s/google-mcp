@@ -30,12 +30,17 @@ export function trimQuoted(text: string): string {
 export type Clipped = { text: string; truncated: boolean; nextOffset?: number };
 
 /** A window of `max` characters from `offset`, with a note saying how to continue. */
-export function clip(text: string, offset: number, max: number): Clipped {
+export function clip(
+  text: string,
+  offset: number,
+  max: number,
+  continuation?: (nextOffset: number) => string,
+): Clipped {
   const end = offset + max;
   if (end >= text.length) return { text: text.slice(offset), truncated: false };
   const remaining = text.length - end;
   return {
-    text: `${text.slice(offset, end)}\n…[truncated, ${remaining} more characters; call again with offset=${end}]`,
+    text: `${text.slice(offset, end)}\n…[truncated, ${remaining} more characters; ${continuation ? continuation(end) : `call again with offset=${end}`}]`,
     truncated: true,
     nextOffset: end,
   };

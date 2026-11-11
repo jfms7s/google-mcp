@@ -22,11 +22,13 @@
         ]
       },
       {
+        "partId": "1",
         "mimeType": "application/pdf",
         "filename": "doc.pdf",
         "body": { "attachmentId": "att-pdf", "size": 1234 }
       },
       {
+        "partId": "2",
         "mimeType": "text/csv",
         "filename": "t.csv",
         "body": { "attachmentId": "att-csv", "size": 7 }

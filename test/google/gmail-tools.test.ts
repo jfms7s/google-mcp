@@ -150,8 +150,14 @@ describe('gmail_read_message', () => {
     expect(data['cc']).toBe('bob@example.com');
     expect(data['truncated']).toBe(false);
     expect(data['attachments']).toEqual([
-      { attachment_id: 'att-pdf', filename: 'doc.pdf', mime_type: 'application/pdf', size: 1234 },
-      { attachment_id: 'att-csv', filename: 't.csv', mime_type: 'text/csv', size: 7 },
+      {
+        attachment_id: 'att-pdf',
+        part_id: '1',
+        filename: 'doc.pdf',
+        mime_type: 'application/pdf',
+        size: 1234,
+      },
+      { attachment_id: 'att-csv', part_id: '2', filename: 't.csv', mime_type: 'text/csv', size: 7 },
     ]);
   });
 
@@ -187,6 +193,80 @@ describe('gmail_read_message', () => {
   });
 });
 
+describe('charsets and large bodies', () => {
+  const latin1 = (text: string) => Buffer.from(text, 'latin1').toString('base64url');
+
+  it('decodes a body with its declared charset', async () => {
+    const msg = {
+      id: 'c',
+      payload: {
+        mimeType: 'text/html',
+        headers: [{ name: 'Content-Type', value: 'text/html; charset="iso-8859-1"' }],
+        body: { data: latin1('<p>caf\u00e9</p>') },
+      },
+    };
+    server.use(http.get(`${API}/messages/c`, () => HttpResponse.json(msg)));
+    const { data } = await call('gmail_read_message', { id: 'c' });
+    expect(data['body']).toBe('café');
+  });
+
+  it('falls back to utf-8 for an unknown charset', async () => {
+    const msg = {
+      id: 'c',
+      payload: {
+        mimeType: 'text/plain',
+        headers: [{ name: 'Content-Type', value: 'text/plain; charset=x-nonsense' }],
+        body: { data: b64('café') },
+      },
+    };
+    server.use(http.get(`${API}/messages/c`, () => HttpResponse.json(msg)));
+    const { data } = await call('gmail_read_message', { id: 'c' });
+    expect(data['body']).toBe('café');
+  });
+
+  it('fetches a body Gmail left out of line, and it is not an attachment', async () => {
+    const msg = {
+      id: 'L',
+      payload: {
+        mimeType: 'multipart/alternative',
+        parts: [
+          {
+            partId: '0',
+            mimeType: 'text/plain',
+            filename: '',
+            body: { attachmentId: 'big-body', size: 99 },
+          },
+        ],
+      },
+    };
+    server.use(
+      http.get(`${API}/messages/L`, () => HttpResponse.json(msg)),
+      http.get(`${API}/messages/L/attachments/big-body`, () =>
+        HttpResponse.json({ data: b64('Large body text') }),
+      ),
+    );
+    const { data } = await call('gmail_read_message', { id: 'L' });
+    expect(data['body']).toBe('Large body text');
+    expect(data['attachments']).toEqual([]);
+  });
+
+  it('an empty text/plain part loses to a non-empty html part', async () => {
+    const msg = {
+      id: 'e',
+      payload: {
+        mimeType: 'multipart/alternative',
+        parts: [
+          { mimeType: 'text/plain', body: { size: 0 } },
+          { mimeType: 'text/html', body: { data: b64('<p>Real</p>') } },
+        ],
+      },
+    };
+    server.use(http.get(`${API}/messages/e`, () => HttpResponse.json(msg)));
+    const { data } = await call('gmail_read_message', { id: 'e' });
+    expect(data['body']).toBe('Real');
+  });
+});
+
 describe('gmail_read_thread', () => {
   it('thread of 100 messages stays within max_chars and marks the rest body_omitted', async () => {
     // Served newest first to check the oldest-first ordering too.
@@ -205,6 +285,8 @@ describe('gmail_read_thread', () => {
     );
     expect(out.slice(3).every((m) => m.body_omitted === true && m.body === undefined)).toBe(true);
     expect(data['truncated']).toBe(true);
+    expect(bodies[2]!.body).toContain('read this message with gmail_read_message]');
+    expect(bodies[2]!.body).not.toContain('offset=');
   });
 
   it('is not truncated when everything fits', async () => {
@@ -261,6 +343,50 @@ describe('gmail_read_attachment', () => {
       attachment_id: 'att-csv',
     });
     expect(data).toMatchObject({ content_readable: true, text: 'a,b\n1,2\n', truncated: false });
+  });
+
+  it('matches by part_id when Google changed the attachment id', async () => {
+    serveMessage();
+    let fetched = '';
+    server.use(
+      http.get(`${API}/messages/m1/attachments/:id`, ({ params }) => {
+        fetched = String(params['id']);
+        return HttpResponse.json({ data: b64('a,b') });
+      }),
+    );
+    const { data } = await call('gmail_read_attachment', {
+      message_id: 'm1',
+      attachment_id: 'stale-id',
+      part_id: '2',
+    });
+    expect(data['text']).toBe('a,b');
+    expect(fetched).toBe('att-csv');
+  });
+
+  it('decodes a text attachment with its charset', async () => {
+    const msg = {
+      id: 'm9',
+      payload: {
+        mimeType: 'multipart/mixed',
+        parts: [
+          {
+            partId: '1',
+            mimeType: 'text/plain',
+            filename: 'n.txt',
+            headers: [{ name: 'Content-Type', value: 'text/plain; charset=windows-1252' }],
+            body: { attachmentId: 'a9', size: 4 },
+          },
+        ],
+      },
+    };
+    server.use(
+      http.get(`${API}/messages/m9`, () => HttpResponse.json(msg)),
+      http.get(`${API}/messages/m9/attachments/a9`, () =>
+        HttpResponse.json({ data: Buffer.from('caf\u00e9', 'latin1').toString('base64url') }),
+      ),
+    );
+    const { data } = await call('gmail_read_attachment', { message_id: 'm9', attachment_id: 'a9' });
+    expect(data['text']).toBe('café');
   });
 
   it('reports an unknown attachment as not found', async () => {
