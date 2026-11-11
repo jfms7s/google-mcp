@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "main": "dist/index.js",
   "scripts": {
+    "smoke": "tsx scripts/smoke.ts",
     "test": "vitest run",
     "build": "tsc",
     "lint": "eslint src test",
