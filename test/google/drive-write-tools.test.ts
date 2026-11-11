@@ -283,6 +283,49 @@ describe('drive_move', () => {
     expect(data).toMatchObject({ id: 'f1', parents: ['dest'] });
   });
 
+  const moveFrom = (
+    parents: string[] | undefined,
+    patch: { calls: number; query?: URLSearchParams },
+  ) => [
+    http.get(`${API}/files/dest`, () => HttpResponse.json({ id: 'dest', mimeType: FOLDER })),
+    http.get(`${API}/files/f1`, () =>
+      HttpResponse.json({ id: 'f1', name: 'F', mimeType: 'text/plain', parents }),
+    ),
+    http.patch(`${API}/files/f1`, ({ request }) => {
+      patch.calls += 1;
+      patch.query = new URL(request.url).searchParams;
+      return HttpResponse.json({ id: 'f1', name: 'F', parents: ['dest'] });
+    }),
+  ];
+
+  it('moving into the only parent makes no update and returns the file', async () => {
+    const patch = { calls: 0 };
+    server.use(...moveFrom(['dest'], patch));
+    const { data, isError } = await call('drive_move', { file_id: 'f1', folder_id: 'dest' });
+    expect(isError).toBe(false);
+    expect(patch.calls).toBe(0);
+    expect(data).toMatchObject({ id: 'f1', parents: ['dest'] });
+  });
+
+  it('moving into one of two parents removes only the other', async () => {
+    const patch: { calls: number; query?: URLSearchParams } = { calls: 0 };
+    server.use(...moveFrom(['dest', 'old1'], patch));
+    const { isError } = await call('drive_move', { file_id: 'f1', folder_id: 'dest' });
+    expect(isError).toBe(false);
+    expect(patch.query?.get('removeParents')).toBe('old1');
+    expect(patch.query?.get('addParents')).toBe('dest');
+  });
+
+  it('a parentless file is moved without removeParents', async () => {
+    const patch: { calls: number; query?: URLSearchParams } = { calls: 0 };
+    server.use(...moveFrom(undefined, patch));
+    const { isError } = await call('drive_move', { file_id: 'f1', folder_id: 'dest' });
+    expect(isError).toBe(false);
+    expect(patch.calls).toBe(1);
+    expect(patch.query?.has('removeParents')).toBe(false);
+    expect(patch.query?.get('addParents')).toBe('dest');
+  });
+
   it('move to a non-folder refused', async () => {
     let patched = 0;
     server.use(
@@ -348,6 +391,36 @@ describe('drive_update_content', () => {
     expect(isError).toBe(false);
     expect(seen.media?.equals(bytes)).toBe(true);
     expect(seen.query?.get('supportsAllDrives')).toBe('true');
+  });
+
+  it('refuses a Google Form', async () => {
+    server.use(
+      http.get(`${API}/files/form`, () =>
+        HttpResponse.json({ id: 'form', mimeType: 'application/vnd.google-apps.form' }),
+      ),
+    );
+    const { text, isError } = await call('drive_update_content', { file_id: 'form', content: 'x' });
+    expect(isError).toBe(true);
+    expect(text).toBe(refusal);
+  });
+
+  it('keeps the file type when mime_type is not given', async () => {
+    const seen: { type?: string } = {};
+    server.use(
+      http.get(`${API}/files/pdf`, () =>
+        HttpResponse.json({ id: 'pdf', mimeType: 'application/pdf' }),
+      ),
+      http.patch(`${UPLOAD}/files/pdf`, ({ request }) => {
+        seen.type = request.headers.get('content-type') ?? '';
+        return HttpResponse.json({ id: 'pdf', mimeType: 'application/pdf' });
+      }),
+    );
+    const { isError } = await call('drive_update_content', {
+      file_id: 'pdf',
+      content_base64: 'YQ==',
+    });
+    expect(isError).toBe(false);
+    expect(seen.type).toBe('application/pdf');
   });
 
   it('refuses over-limit content before any request', async () => {

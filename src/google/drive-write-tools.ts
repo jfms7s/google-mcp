@@ -2,22 +2,13 @@ import { Readable } from 'node:stream';
 import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
 import type { ToolFactory } from '../tools.js';
-import {
-  DOC,
-  driveApi,
-  FILE_FIELDS,
-  FOLDER,
-  MB,
-  mbText,
-  SHEET,
-  shapeFile,
-  SHORTCUT,
-  SLIDES,
-} from './drive-common.js';
+import { driveApi, FILE_FIELDS, FOLDER, MB, mbText, shapeFile } from './drive-common.js';
 import { InvalidInput } from './errors.js';
 
 const UPLOAD_LIMIT_MB = 5;
 const NAME_MAX = 255;
+// Every native Google type (Docs, Sheets, Slides, Forms, folders, shortcuts, ...).
+const GOOGLE_APPS = 'application/vnd.google-apps.';
 
 const write = { readOnlyHint: false, openWorldHint: true } as const;
 
@@ -158,11 +149,18 @@ export const driveWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
           supportsAllDrives: true,
           fields: 'id, parents',
         });
+        const parents = current.data.parents ?? [];
+        const remove = parents.filter((p) => p !== folder_id);
+        if (parents.includes(folder_id) && remove.length === 0) {
+          // Already only there: nothing to write.
+          const { data } = await api.files.get({ ...common, fileId: file_id });
+          return shapeFile(data);
+        }
         const { data } = await api.files.update({
           ...common,
           fileId: file_id,
           addParents: folder_id,
-          removeParents: (current.data.parents ?? []).join(','),
+          ...(remove.length > 0 ? { removeParents: remove.join(',') } : {}),
         });
         return shapeFile(data);
       },
@@ -170,7 +168,7 @@ export const driveWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
 
     defineTool({
       name: 'drive_update_content',
-      description: `Replaces a file's content with content (text) or content_base64 (binary), up to ${UPLOAD_LIMIT_MB} MB. Drive keeps the previous version in its history. Google Docs, Sheets, Slides, folders and shortcuts can't be overwritten. mime_type defaults to text/plain for content and application/octet-stream for content_base64. ${UNTRUSTED_NOTE}`,
+      description: `Replaces a file's content with content (text) or content_base64 (binary), up to ${UPLOAD_LIMIT_MB} MB. Drive keeps the previous version in its history. Google Docs, Sheets, Slides, Forms, folders and shortcuts can't be overwritten. mime_type defaults to the file's current type, so a PDF stays a PDF. ${UNTRUSTED_NOTE}`,
       inputSchema: {
         file_id: z.string().describe('File id from drive_search or drive_list_folder'),
         ...contentInput,
@@ -187,7 +185,7 @@ export const driveWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
           supportsAllDrives: true,
           fields: 'id, mimeType',
         });
-        if ([FOLDER, SHORTCUT, DOC, SHEET, SLIDES].includes(found.data.mimeType ?? '')) {
+        if ((found.data.mimeType ?? '').startsWith(GOOGLE_APPS)) {
           throw new InvalidInput(
             "Google Docs, Sheets, Slides, folders and shortcuts can't be overwritten here.",
           );
@@ -195,7 +193,7 @@ export const driveWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
         const { data } = await api.files.update({
           ...common,
           fileId: input.file_id,
-          media: media(mimeFor(input), bytes),
+          media: media(input.mime_type ?? found.data.mimeType ?? mimeFor(input), bytes),
         });
         return shapeFile(data);
       },
