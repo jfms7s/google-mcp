@@ -305,15 +305,27 @@ describe('calendar_update_event', () => {
     expect(seen.calls).toBe(0);
   });
 
-  it('time change sends the stored time zone with start and end', async () => {
+  it('time change sends the stored start time zone, not the calendar zone', async () => {
     const seen = stored({
       ...timed,
-      start: { dateTime: '2026-12-01T10:00:00Z', timeZone: 'Europe/Lisbon' },
+      start: { dateTime: '2026-12-01T10:00:00Z', timeZone: 'Asia/Tokyo' },
     });
     await call('calendar_update_event', { event_id: 'ev1', start: '2026-12-01T12:00:00Z' });
     expect(seen.body).toMatchObject({
-      start: { dateTime: '2026-12-01T12:00:00.000Z', timeZone: 'Europe/Lisbon' },
-      end: { dateTime: '2026-12-01T13:00:00.000Z', timeZone: 'Europe/Lisbon' },
+      start: { dateTime: '2026-12-01T12:00:00.000Z', timeZone: 'Asia/Tokyo' },
+      end: { dateTime: '2026-12-01T13:00:00.000Z', timeZone: 'Asia/Tokyo' },
+    });
+  });
+
+  it('time change falls back to the stored end time zone', async () => {
+    const seen = stored({
+      ...timed,
+      end: { dateTime: '2026-12-01T11:00:00Z', timeZone: 'America/New_York' },
+    });
+    await call('calendar_update_event', { event_id: 'ev1', start: '2026-12-01T12:00:00Z' });
+    expect(seen.body).toMatchObject({
+      start: { timeZone: 'America/New_York' },
+      end: { timeZone: 'America/New_York' },
     });
   });
 
