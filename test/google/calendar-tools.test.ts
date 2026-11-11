@@ -262,4 +262,37 @@ describe('calendar_free_busy', () => {
       },
     });
   });
+
+  it('surfaces per-calendar errors instead of an empty busy list', async () => {
+    server.use(
+      zone(),
+      http.post(`${API}/freeBusy`, () =>
+        HttpResponse.json({
+          calendars: { gone: { errors: [{ domain: 'global', reason: 'notFound' }] } },
+        }),
+      ),
+    );
+    const { data } = await call('calendar_free_busy', {
+      time_min: '2026-11-12T00:00:00Z',
+      time_max: '2026-11-13T00:00:00Z',
+      calendar_ids: ['gone'],
+    });
+    expect(data.calendars).toEqual({ gone: { error: 'notFound' } });
+  });
+});
+
+describe('time zone lookup', () => {
+  it('is skipped when every input has an offset', async () => {
+    server.use(
+      http.get(`${API}/calendars/primary/events`, () => HttpResponse.json({ items: [] })),
+      http.get(`${API}/users/me/calendarList/primary`, () => {
+        throw new Error('time zone should not be fetched');
+      }),
+    );
+    const { isError } = await call('calendar_list_events', {
+      time_min: '2026-11-12T00:00:00Z',
+      time_max: '2026-11-13T00:00:00+01:00',
+    });
+    expect(isError).toBeFalsy();
+  });
 });

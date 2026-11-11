@@ -12,7 +12,10 @@ export class ScopeMissing extends Error {
   }
 }
 
-/** A mistake in the caller's input; its message is written for the model and is safe to show. */
+/**
+ * A mistake in the caller's input; its message is shown to the model verbatim, so it
+ * must never contain server-side data (only a short, capped echo of the caller's own input).
+ */
 export class InvalidInput extends Error {
   constructor(message: string) {
     super(message);

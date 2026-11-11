@@ -2,7 +2,7 @@ import { calendar, type calendar_v3 } from '@googleapis/calendar';
 import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
 import { clip } from '../text.js';
-import { toRfc3339 } from '../time.js';
+import { hasOffset, toRfc3339 } from '../time.js';
 import type { ToolFactory } from '../tools.js';
 
 const EVENTS_DEFAULT = 50;
@@ -78,6 +78,10 @@ export const calendarTools: ToolFactory = (ctx): ToolDefinition[] => {
       .get({ calendarId: 'primary' })
       .then((r) => r.data.timeZone ?? 'UTC'));
 
+  /** Converts a time, fetching the person's time zone only when the input has no offset. */
+  const convert = async (input: string): Promise<string> =>
+    toRfc3339(input, hasOffset(input) ? 'UTC' : await timeZone());
+
   type Range = {
     calendar_id?: string;
     time_min?: string;
@@ -88,10 +92,9 @@ export const calendarTools: ToolFactory = (ctx): ToolDefinition[] => {
 
   async function listEvents(input: Range, q?: string) {
     const calendarId = input.calendar_id ?? 'primary';
-    const tz = await timeZone();
-    const timeMin = input.time_min ? toRfc3339(input.time_min, tz) : new Date().toISOString();
+    const timeMin = input.time_min ? await convert(input.time_min) : new Date().toISOString();
     const timeMax = input.time_max
-      ? toRfc3339(input.time_max, tz)
+      ? await convert(input.time_max)
       : new Date(Date.parse(timeMin) + DEFAULT_RANGE_MS).toISOString();
     const { data } = await api.events.list({
       calendarId,
@@ -132,7 +135,7 @@ export const calendarTools: ToolFactory = (ctx): ToolDefinition[] => {
 
     defineTool({
       name: 'calendar_list_events',
-      description: `Lists events in a time range (default: the next 7 days), recurring events expanded into instances, in start order. All-day events have date-only start and end. ${UNTRUSTED_NOTE}`,
+      description: `Lists events in a time range (default: the next 7 days), recurring events expanded into instances, in start order. All-day events have date-only start and end, and end is exclusive (a one-day event ends the next day). ${UNTRUSTED_NOTE}`,
       inputSchema: rangeInput,
       annotations: readOnly,
       service: 'calendar',
@@ -190,8 +193,8 @@ export const calendarTools: ToolFactory = (ctx): ToolDefinition[] => {
         const tz = await timeZone();
         const { data } = await api.freebusy.query({
           requestBody: {
-            timeMin: toRfc3339(time_min, tz),
-            timeMax: toRfc3339(time_max, tz),
+            timeMin: await convert(time_min),
+            timeMax: await convert(time_max),
             items: (calendar_ids ?? ['primary']).map((id) => ({ id })),
           },
         });
@@ -200,7 +203,9 @@ export const calendarTools: ToolFactory = (ctx): ToolDefinition[] => {
           calendars: Object.fromEntries(
             Object.entries(data.calendars ?? {}).map(([id, c]) => [
               id,
-              (c.busy ?? []).map((b) => ({ start: b.start, end: b.end })),
+              c.errors?.length
+                ? { error: c.errors.map((e) => e.reason ?? 'unknown').join(', ') }
+                : (c.busy ?? []).map((b) => ({ start: b.start, end: b.end })),
             ]),
           ),
         };
