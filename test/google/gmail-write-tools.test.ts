@@ -431,6 +431,8 @@ describe('annotations and levels', () => {
       'gmail_create_draft',
       'gmail_update_draft',
       'gmail_send',
+      'gmail_reply',
+      'gmail_forward',
       'gmail_send_draft',
     ]);
     for (const t of tools) {
@@ -439,8 +441,202 @@ describe('annotations and levels', () => {
       expect(t.annotations).toMatchObject({ readOnlyHint: false, openWorldHint: true });
       expect(t.annotations.destructiveHint === true).toBe(t.name === 'gmail_update_draft');
     }
-    const send = tools.find((t) => t.name === 'gmail_send')!;
-    expect(send.description).toContain('confirm: true');
-    expect(Object.keys(send.inputSchema)).toContain('confirm');
+    for (const name of ['gmail_send', 'gmail_reply', 'gmail_forward']) {
+      const tool = tools.find((t) => t.name === name)!;
+      expect(tool.description).toContain('confirm: true');
+      expect(Object.keys(tool.inputSchema)).toContain('confirm');
+    }
+    for (const name of ['gmail_reply', 'gmail_forward']) {
+      expect(tools.find((t) => t.name === name)!.untrusted).toBe(true);
+    }
+  });
+});
+
+const ORIG = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/orig';
+const original = (body = 'Shall we?', parts: object[] = []) =>
+  stored(
+    'orig',
+    'th-orig',
+    {
+      From: 'Ann <ann@example.com>',
+      To: 'Me <me@example.com>, bob@example.com',
+      Cc: 'ME@example.com, Cy <cy@example.com>',
+      Subject: 'Plans',
+      Date: 'Tue, 10 Nov 2026 10:00:00 +0000',
+      'Message-ID': '<orig@mail.example.com>',
+      References: '<first@mail.example.com>',
+    },
+    body,
+    parts,
+  );
+
+describe('gmail_reply', () => {
+  const serveOriginal = (body?: string) =>
+    server.use(http.get(ORIG, () => HttpResponse.json(original(body))));
+
+  it('preview includes the quote, starts with the untrusted line, makes no write', async () => {
+    serveOriginal();
+    const { text, data } = await call('gmail_reply', {
+      message_id: 'orig',
+      body: 'Yes',
+      reply_all: true,
+    });
+    expect(text.startsWith(UNTRUSTED)).toBe(true);
+    expect(data['requires']).toBe('confirm: true');
+    expect(data['preview']).toEqual({
+      from: ME,
+      to: ['Ann <ann@example.com>'],
+      cc: ['bob@example.com', 'Cy <cy@example.com>'],
+      bcc: [],
+      subject: 'Re: Plans',
+      body: 'Yes\n\nOn Tue, 10 Nov 2026 10:00:00 +0000, Ann <ann@example.com> wrote:\n> Shall we?',
+      attachments: [],
+      thread_id: 'th-orig',
+    });
+  });
+
+  it('include_quote false sends only the text', async () => {
+    serveOriginal();
+    const { data } = await call('gmail_reply', {
+      message_id: 'orig',
+      body: 'Yes',
+      include_quote: false,
+    });
+    expect((data['preview'] as { body: string }).body).toBe('Yes');
+  });
+
+  it('with confirm: thread id and threading headers in the upload', async () => {
+    serveOriginal();
+    let upload: Uploaded | undefined;
+    server.use(
+      http.post(`${UPLOAD}/messages/send`, async ({ request }) => {
+        upload = await uploadedMail(request);
+        return HttpResponse.json({ id: 'sent1', threadId: 'th-orig' });
+      }),
+    );
+    const { data } = await call('gmail_reply', {
+      message_id: 'orig',
+      body: 'Yes',
+      cc: ['extra@example.com'],
+      confirm: true,
+    });
+    expect(data).toEqual({ sent: true, id: 'sent1', thread_id: 'th-orig' });
+    expect(upload!.metadata).toEqual({ threadId: 'th-orig' });
+    expect(upload!.headers['in-reply-to']).toBe('<orig@mail.example.com>');
+    expect(upload!.headers['references']).toBe('<first@mail.example.com> <orig@mail.example.com>');
+    expect(upload!.headers['subject']).toBe('Re: Plans');
+    expect(upload!.headers['to']).toBe('Ann <ann@example.com>');
+    expect(upload!.headers['cc']).toBe('extra@example.com');
+    expect(upload!.text).toContain('Yes\n\nOn Tue, 10 Nov 2026');
+  });
+
+  it('a 30 000-char original is cut with the marker', async () => {
+    serveOriginal('a'.repeat(30_000));
+    const { data } = await call('gmail_reply', { message_id: 'orig', body: 'Yes' });
+    const body = (data['preview'] as { body: string }).body;
+    expect(body.endsWith(`> ${'a'.repeat(20_000)}\n[…quoted text cut]`)).toBe(true);
+  });
+
+  it('a body over the limit is refused before any request', async () => {
+    const { isError } = await call('gmail_reply', {
+      message_id: 'orig',
+      body: 'x'.repeat(100_001),
+      confirm: true,
+    });
+    expect(isError).toBe(true);
+  });
+});
+
+describe('gmail_forward', () => {
+  const pdf = (size: number) => ({
+    partId: '1',
+    mimeType: 'application/pdf',
+    filename: 'plan.pdf',
+    body: { attachmentId: 'att1', size },
+  });
+  const serve = (size: number) =>
+    server.use(http.get(ORIG, () => HttpResponse.json(original('Shall we?', [pdf(size)]))));
+
+  it('preview lists attachments from metadata only and fetches no bytes', async () => {
+    serve(5);
+    const { text, data } = await call('gmail_forward', {
+      message_id: 'orig',
+      to: ['zoe@example.com'],
+      note: 'FYI',
+    });
+    expect(text.startsWith(UNTRUSTED)).toBe(true);
+    const preview = data['preview'] as Record<string, unknown>;
+    expect(preview['subject']).toBe('Fwd: Plans');
+    expect(preview['attachments']).toEqual([
+      { filename: 'plan.pdf', mime_type: 'application/pdf', size: 5 },
+    ]);
+    expect(preview['body']).toBe(
+      'FYI\n\n---------- Forwarded message ---------\nFrom: Ann <ann@example.com>\nDate: Tue, 10 Nov 2026 10:00:00 +0000\nSubject: Plans\nTo: Me <me@example.com>, bob@example.com\n\nShall we?',
+    );
+    expect(preview).not.toHaveProperty('thread_id');
+  });
+
+  it('with confirm carries the original attachment bytes', async () => {
+    serve(5);
+    server.use(
+      http.get(`${ORIG}/attachments/att1`, () =>
+        HttpResponse.json({ data: Buffer.from('PDFXX').toString('base64url') }),
+      ),
+    );
+    let raw = '';
+    server.use(
+      http.post(`${UPLOAD}/messages/send`, async ({ request }) => {
+        raw = Buffer.from(await request.arrayBuffer()).toString('latin1');
+        return HttpResponse.json({ id: 'sent1', threadId: 'th9' });
+      }),
+    );
+    const { data } = await call('gmail_forward', {
+      message_id: 'orig',
+      to: ['zoe@example.com'],
+      confirm: true,
+    });
+    expect(data).toEqual({ sent: true, id: 'sent1', thread_id: 'th9' });
+    expect(raw).toContain('filename=plan.pdf');
+    expect(raw).toContain(Buffer.from('PDFXX').toString('base64'));
+    expect(raw).not.toContain('In-Reply-To');
+  });
+
+  it('over 10 MB of attachments is refused with the exact copy before any write', async () => {
+    serve(11 * 1024 * 1024);
+    for (const confirm of [undefined, true]) {
+      const { text, isError } = await call('gmail_forward', {
+        message_id: 'orig',
+        to: ['zoe@example.com'],
+        ...(confirm ? { confirm } : {}),
+      });
+      expect(isError).toBe(true);
+      expect(text).toBe(
+        'Attachments total 11.0 MB, over the 10 MB forward limit; forward with include_attachments: false.',
+      );
+    }
+  });
+
+  it('include_attachments false sends none, whatever their size', async () => {
+    serve(11 * 1024 * 1024);
+    let raw = '';
+    server.use(
+      http.post(`${UPLOAD}/messages/send`, async ({ request }) => {
+        raw = Buffer.from(await request.arrayBuffer()).toString('latin1');
+        return HttpResponse.json({ id: 'sent1', threadId: 'th9' });
+      }),
+    );
+    const { data } = await call('gmail_forward', {
+      message_id: 'orig',
+      to: ['zoe@example.com'],
+      include_attachments: false,
+      confirm: true,
+    });
+    expect(data['sent']).toBe(true);
+    expect(raw).not.toContain('plan.pdf');
+  });
+
+  it('a forward needs a recipient before any request', async () => {
+    const { isError } = await call('gmail_forward', { message_id: 'orig', to: [], confirm: true });
+    expect(isError).toBe(true);
   });
 });

@@ -1,6 +1,7 @@
 import addressparser from 'nodemailer/lib/addressparser';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import { InvalidInput } from './errors.js';
+import type { LoadedMessage } from './gmail-message.js';
 
 export type OutgoingMail = {
   to: string[];
@@ -148,4 +149,70 @@ export async function composeMime(mail: OutgoingMail, from: string): Promise<Buf
   }).compile();
   node.keepBcc = true;
   return node.build();
+}
+
+const MAX_QUOTED = 20_000;
+const QUOTE_CUT = '\n[…quoted text cut]';
+
+const addressOf = (shownMailbox: string): string =>
+  (/<([^<>]*)>$/.exec(shownMailbox)?.[1] ?? shownMailbox).trim().toLowerCase();
+
+/** The original body cut to the quote limit, with the cut marked. */
+function cutOriginal(body: string): { text: string; cut: boolean } {
+  return body.length > MAX_QUOTED
+    ? { text: body.slice(0, MAX_QUOTED), cut: true }
+    : { text: body, cut: false };
+}
+
+/**
+ * Who a reply goes to: Reply-To else From, plus (reply-all) the original To and Cc as cc.
+ * The person's own address (any case) and repeated addresses are left out.
+ */
+export function replyRecipients(
+  original: LoadedMessage,
+  self: string,
+  replyAll: boolean,
+): { to: string[]; cc: string[] } {
+  const seen = new Set([self.trim().toLowerCase()]);
+  const fresh = (list: string[]): string[] =>
+    list.filter((m) => {
+      const key = addressOf(m);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  const to = fresh(splitAddresses(original.replyTo || original.from));
+  const cc = replyAll
+    ? fresh([...splitAddresses(original.to), ...splitAddresses(original.cc)])
+    : [];
+  return { to, cc };
+}
+
+/** The attribution line and the original body, each line prefixed `> `. */
+export function quoteReply(original: LoadedMessage): string {
+  const { text, cut } = cutOriginal(original.body);
+  const quoted = text
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join('\n');
+  return `On ${original.date}, ${original.from} wrote:\n${quoted}${cut ? QUOTE_CUT : ''}`;
+}
+
+/** The forwarded-message header block followed by the original body. */
+export function forwardBlock(original: LoadedMessage): string {
+  const { text, cut } = cutOriginal(original.body);
+  return [
+    '---------- Forwarded message ---------',
+    `From: ${original.from}`,
+    `Date: ${original.date}`,
+    `Subject: ${original.subject}`,
+    `To: ${original.to}`,
+    '',
+    `${text}${cut ? QUOTE_CUT : ''}`,
+  ].join('\n');
+}
+
+/** Adds `Re:` or `Fwd:` unless the subject already starts with it (any case). */
+export function prefixSubject(prefix: 'Re:' | 'Fwd:', subject: string): string {
+  return subject.toLowerCase().startsWith(prefix.toLowerCase()) ? subject : `${prefix} ${subject}`;
 }

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { InvalidInput } from '../../src/google/errors.js';
-import { checkMail, composeMime, mailPreview, type OutgoingMail } from '../../src/google/mail.js';
+import type { LoadedMessage } from '../../src/google/gmail-message.js';
+import {
+  checkMail,
+  composeMime,
+  forwardBlock,
+  mailPreview,
+  prefixSubject,
+  quoteReply,
+  replyRecipients,
+  type OutgoingMail,
+} from '../../src/google/mail.js';
 import { parseMail } from '../helpers/mime.js';
 
 const LINE_BREAKS = "Line breaks aren't allowed in addresses or the subject.";
@@ -164,5 +174,76 @@ describe('composeMime', () => {
     const fresh = parseMail(await composeMime(mail(), 'me@example.com'));
     expect(fresh.headers['in-reply-to']).toBeUndefined();
     expect(fresh.headers['references']).toBeUndefined();
+  });
+});
+
+const original = (over: Partial<LoadedMessage> = {}): LoadedMessage => ({
+  id: 'orig',
+  threadId: 'th',
+  from: 'Ann <ann@example.com>',
+  to: 'Me <me@example.com>, bob@example.com',
+  cc: 'Cy <cy@example.com>, ANN@example.com',
+  bcc: '',
+  replyTo: '',
+  subject: 'Plans',
+  date: 'Tue, 10 Nov 2026 10:00:00 +0000',
+  messageId: '<orig@x>',
+  inReplyTo: '',
+  references: '',
+  body: 'line one\nline two',
+  hasHtml: false,
+  attachments: [],
+  ...over,
+});
+
+describe('replyRecipients', () => {
+  it('uses Reply-To over From', () => {
+    const r = replyRecipients(
+      original({ replyTo: 'Lists <list@example.com>' }),
+      'me@example.com',
+      false,
+    );
+    expect(r).toEqual({ to: ['Lists <list@example.com>'], cc: [] });
+  });
+
+  it('reply_all drops own address in any case and duplicates', () => {
+    const r = replyRecipients(
+      original({ to: 'ME@Example.com, bob@example.com, Bob <bob@example.com>' }),
+      'me@example.com',
+      true,
+    );
+    expect(r.to).toEqual(['Ann <ann@example.com>']);
+    expect(r.cc).toEqual(['bob@example.com', 'Cy <cy@example.com>']);
+  });
+});
+
+describe('prefixSubject', () => {
+  it('leaves "RE: x" alone and adds a missing prefix', () => {
+    expect(prefixSubject('Re:', 'RE: x')).toBe('RE: x');
+    expect(prefixSubject('Re:', 'x')).toBe('Re: x');
+    expect(prefixSubject('Fwd:', 'fwd: x')).toBe('fwd: x');
+    expect(prefixSubject('Fwd:', 'x')).toBe('Fwd: x');
+  });
+});
+
+describe('quoteReply and forwardBlock', () => {
+  it('quotes each line under an attribution', () => {
+    expect(quoteReply(original())).toBe(
+      'On Tue, 10 Nov 2026 10:00:00 +0000, Ann <ann@example.com> wrote:\n> line one\n> line two',
+    );
+  });
+
+  it('cuts a long original', () => {
+    const long = original({ body: 'a'.repeat(30_000) });
+    expect(quoteReply(long)).toBe(
+      `On Tue, 10 Nov 2026 10:00:00 +0000, Ann <ann@example.com> wrote:\n> ${'a'.repeat(20_000)}\n[…quoted text cut]`,
+    );
+    expect(forwardBlock(long).endsWith(`${'a'.repeat(20_000)}\n[…quoted text cut]`)).toBe(true);
+  });
+
+  it('builds the forwarded header block', () => {
+    expect(forwardBlock(original())).toBe(
+      '---------- Forwarded message ---------\nFrom: Ann <ann@example.com>\nDate: Tue, 10 Nov 2026 10:00:00 +0000\nSubject: Plans\nTo: Me <me@example.com>, bob@example.com\n\nline one\nline two',
+    );
   });
 });
