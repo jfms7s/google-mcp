@@ -1,6 +1,6 @@
 # google-mcp
 
-An MCP server for Google. Each person you invite signs in with Google once, in a browser, and gets personal bearer tokens. Their MCP clients (Claude Code, Hermes and others) then use those tokens to **read and change** that person's own Gmail, Calendar and Drive. A token has a level: `read` tokens can only read, `modify` tokens can also write (drafts, mail, events, files). It never deletes anything, and nothing outward-facing happens without an explicit `confirm: true`.
+An MCP server for Google. Each person you invite signs in with Google once, in a browser, and gets personal bearer tokens. Their MCP clients (Claude Code, Hermes and others) then use those tokens to **read and change** that person's own Gmail, Calendar and Drive. A token has a level: `read` tokens can only read, `modify` tokens can also write (drafts, mail, events, files). It never deletes anything, mail is never sent, and guests are never invited or told of a change, without `confirm: true`; an RSVP tells the organizer straight away.
 
 **Important:** every person acts as themselves. The server keeps each person's Google refresh token, sealed with AES-256-GCM under a key you provide, and nothing else of theirs. A client sends only its `gmcp_…` token. The token proves which invited person the call is for, and it is the only thing a client ever holds. The server never logs or returns Google tokens, personal tokens, keys, mail, events, file contents or search queries. Its logs carry a person id, a tool name, an outcome and a duration. A client can see exactly what its person can see in Google, and no more: one person's token never reaches another person's data.
 
@@ -65,7 +65,7 @@ These need a `modify` token. A `read` token never sees them in its tool list, an
 
 `confirm` is a boolean, and only `true` carries out an outward-facing action. With `false`, or left out, the tool sends nothing and returns `{ "preview": …, "requires": "confirm: true" }`, where the preview is exactly what would go out (recipients, subject, body, or the event and who would be notified). Call it again with `confirm: true` to do it. Anything that isn't a boolean is rejected.
 
-The tools that take `confirm` are `gmail_send`, `gmail_send_draft`, `gmail_reply` and `gmail_forward`, plus `calendar_create_event` and `calendar_update_event` when someone other than the person is on the event. An event with no guests changes at once, and no tool notifies guests without `confirm`. Other tools take no `confirm`.
+The tools that take `confirm` are `gmail_send`, `gmail_send_draft`, `gmail_reply` and `gmail_forward`, plus `calendar_create_event` and `calendar_update_event` when someone other than the person is on the event. An event with no guests besides the person changes at once. `calendar_respond_event` takes no `confirm`: an RSVP tells the organizer straight away. Other tools take no `confirm`.
 
 Other things to know:
 
@@ -87,7 +87,9 @@ A missing, wrong or revoked token gets HTTP 401.
 
 ## Token levels
 
-A token has a level: `read`, `modify` or `delete`, in that order, and a token can call a tool only if its level is at least the tool's. The tool list a client sees is already filtered to its token's level. - `read`: the read tools only.
+A token has a level: `read`, `modify` or `delete`, in that order, and a token can call a tool only if its level is at least the tool's. The tool list a client sees is already filtered to its token's level.
+
+- `read`: the read tools only.
 
 - `modify`: the read tools and the modify tools above.
 - `delete`: reserved. No tool needs it and no token can have it.
