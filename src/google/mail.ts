@@ -181,9 +181,16 @@ export function replyRecipients(
       seen.add(key);
       return true;
     });
-  const to = fresh(splitAddresses(original.replyTo || original.from));
+  const source = splitAddresses(original.replyTo || original.from);
+  // Replying to your own message, Gmail writes to whoever you wrote to.
+  const own = source.length > 0 && source.every((m) => addressOf(m) === self.trim().toLowerCase());
+  const to = fresh(own ? splitAddresses(original.to) : source);
   const cc = replyAll
-    ? fresh([...splitAddresses(original.to), ...splitAddresses(original.cc)])
+    ? fresh(
+        own
+          ? splitAddresses(original.cc)
+          : [...splitAddresses(original.to), ...splitAddresses(original.cc)],
+      )
     : [];
   return { to, cc };
 }

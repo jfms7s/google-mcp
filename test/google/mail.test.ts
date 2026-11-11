@@ -217,6 +217,28 @@ describe('replyRecipients', () => {
   });
 });
 
+describe('replyRecipients to your own message', () => {
+  const sent = original({
+    from: 'Me <ME@example.com>',
+    to: 'Bob <bob@example.com>, me@example.com',
+    cc: 'Cy <cy@example.com>, bob@example.com',
+  });
+
+  it('reply to own sent message goes to its original To', () => {
+    expect(replyRecipients(sent, 'me@example.com', false)).toEqual({
+      to: ['Bob <bob@example.com>'],
+      cc: [],
+    });
+  });
+
+  it('reply_all to own sent message adds original Cc, never self', () => {
+    expect(replyRecipients(sent, 'me@example.com', true)).toEqual({
+      to: ['Bob <bob@example.com>'],
+      cc: ['Cy <cy@example.com>'],
+    });
+  });
+});
+
 describe('prefixSubject', () => {
   it('leaves "RE: x" alone and adds a missing prefix', () => {
     expect(prefixSubject('Re:', 'RE: x')).toBe('RE: x');
