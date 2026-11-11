@@ -30,6 +30,8 @@ type Shape = {
   status?: number;
   /** The request's HTTP method, upper-cased; the redactor keeps it. */
   method?: string;
+  /** The request's host (the redactor keeps the URL without its query). */
+  host?: string;
   oauthError?: string;
   reasons: string[];
 };
@@ -40,11 +42,23 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function hostOf(url: unknown): string | undefined {
+  if (url instanceof URL) return url.host;
+  if (typeof url !== 'string') return undefined;
+  try {
+    return new URL(url).host;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Pulls only the status and Google's short machine-readable codes out of an error. */
 function shapeOf(error: unknown): Shape {
   const shape: Shape = { reasons: [] };
-  const method = asRecord(asRecord(error)?.['config'])?.['method'];
+  const config = asRecord(asRecord(error)?.['config']);
+  const method = config?.['method'];
   if (typeof method === 'string') shape.method = method.toUpperCase();
+  shape.host = hostOf(config?.['url']);
   const response = asRecord(asRecord(error)?.['response']);
   if (typeof response?.['status'] === 'number') shape.status = response['status'];
   const body = asRecord(response?.['data']);
@@ -100,6 +114,9 @@ export function levelCopy(have: Level, need: Level): string {
 
 const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 
+/** Token refreshes are POSTs but change nothing, so they never count as writes. */
+const TOKEN_HOST = 'oauth2.googleapis.com';
+
 /** A write is never retried, so a 5xx or a lost response leaves its outcome unknown. */
 const WRITE_UNCLEAR =
   "Google didn't answer clearly; this change may or may not have gone through. Check before trying again.";
@@ -114,7 +131,7 @@ export function describeError(error: unknown, publicUrl: URL): string {
   if (error instanceof ReauthRequired || error instanceof SealError) return reauth;
   if (error instanceof ScopeMissing) return approve;
   if (error instanceof InvalidInput) return error.message;
-  const { status, oauthError, reasons, method } = shapeOf(error);
+  const { status, oauthError, reasons, method, host } = shapeOf(error);
   if (isMisconfigured(oauthError)) {
     return 'Google sign-in is misconfigured on the server; tell the owner.';
   }
@@ -127,7 +144,7 @@ export function describeError(error: unknown, publicUrl: URL): string {
     return approve;
   }
   if (status === 404) return 'Not found.';
-  const write = method !== undefined && !SAFE_METHODS.includes(method);
+  const write = method !== undefined && !SAFE_METHODS.includes(method) && host !== TOKEN_HOST;
   if (write && (status === undefined || status >= 500)) return WRITE_UNCLEAR;
   if (status === 429 || (status !== undefined && status >= 500)) {
     return 'Google is rate-limiting or unavailable; try again shortly.';

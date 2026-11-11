@@ -189,6 +189,17 @@ describe('errors from a real refresh', () => {
     expect(text).not.toContain(REFRESH);
   });
 
+  it('a refresh that keeps getting 503 is not described as a write', async () => {
+    mock.token = [{ status: 503, body: {} }];
+    const error = await access()
+      .clientFor(person())
+      .getAccessToken()
+      .catch((e: unknown) => e);
+    const text = describeError(error, publicUrl);
+    expect(text).not.toContain('may or may not have gone through');
+    expect(text).toBe('Google is rate-limiting or unavailable; try again shortly.');
+  });
+
   it('maps scope-insufficient to the approve copy', async () => {
     mock.token = [okToken()];
     googleServer.use(

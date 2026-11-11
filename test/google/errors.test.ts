@@ -101,6 +101,20 @@ describe('describeError', () => {
       expect(describeError(sent('POST', 429), url)).toBe(BUSY);
     });
 
+    it('a token refresh POST that fails keeps the pre-write copy', () => {
+      const refresh = (status?: number) =>
+        Object.assign(new Error('Request failed'), {
+          ...(status === undefined ? {} : { response: { status, data: {} } }),
+          config: { url: new URL('https://oauth2.googleapis.com/token'), method: 'POST' },
+        });
+      expect(describeError(refresh(503), url)).toBe(BUSY);
+      expect(describeError(refresh(), url)).toBe('Google error.');
+      const asString = Object.assign(refresh(500), {
+        config: { url: 'https://oauth2.googleapis.com/token', method: 'POST' },
+      });
+      expect(describeError(asString, url)).toBe(BUSY);
+    });
+
     it('GET with no response stays a plain Google error', () => {
       expect(describeError(sent('GET'), url)).toBe('Google error.');
     });
