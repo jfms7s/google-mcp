@@ -4,3 +4,6 @@ coverage/
 .worktrees/
 .superpowers/
 *.db
+.env
+*.log
+.quality/
