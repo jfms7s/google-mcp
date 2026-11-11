@@ -434,6 +434,9 @@ describe('annotations and levels', () => {
       'gmail_reply',
       'gmail_forward',
       'gmail_send_draft',
+      'gmail_modify_labels',
+      'gmail_mark_read',
+      'gmail_archive',
     ]);
     for (const t of tools) {
       expect(t.level).toBe('modify');

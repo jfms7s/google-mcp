@@ -75,6 +75,41 @@ function draftMail(draft: LoadedMessage): OutgoingMail {
   };
 }
 
+const MAX_MESSAGE_IDS = 100;
+const MAX_THREAD_IDS = 25;
+const THREADS_IN_FLIGHT = 5;
+const TRASH_REFUSED = "Trash and spam are delete actions; they aren't available.";
+// System labels the read-state and archive tools use; no lookup needed.
+const KNOWN_IDS = new Set(['UNREAD', 'INBOX']);
+const DELETE_LABELS = new Set(['TRASH', 'SPAM']);
+
+interface LabelTarget {
+  message_ids?: string[] | undefined;
+  thread_ids?: string[] | undefined;
+}
+
+const targetInput = {
+  message_ids: z
+    .array(z.string())
+    .optional()
+    .describe(`Message ids (from gmail_search), 1-${MAX_MESSAGE_IDS}; give this or thread_ids`),
+  thread_ids: z
+    .array(z.string())
+    .optional()
+    .describe(`Thread ids, 1-${MAX_THREAD_IDS}; give this or message_ids`),
+};
+
+const labelAnnotations = { ...write, idempotentHint: true } as const;
+
+/** Runs `fn` over `items` with at most `limit` calls in flight. */
+async function inBatches<T>(items: T[], limit: number, fn: (item: T) => Promise<unknown>) {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) await fn(items[next++] as T);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
 const draftResult = (data: gmail_v1.Schema$Draft) => ({
   draft_id: data.id,
   message_id: data.message?.id,
@@ -84,6 +119,63 @@ const draftResult = (data: gmail_v1.Schema$Draft) => ({
 export const gmailWriteTools: ToolFactory = ({ auth, person }): ToolDefinition[] => {
   const api = gmailApi(auth);
   const from = person.email;
+
+  /** Label ids for ids or names (names case-insensitive); TRASH and SPAM are refused. */
+  const resolveLabels = async (given: string[]): Promise<string[]> => {
+    if (given.some((l) => DELETE_LABELS.has(l.toUpperCase()))) {
+      throw new InvalidInput(TRASH_REFUSED);
+    }
+    // One labels.list serves every label; the ones used for read state and archive skip it.
+    const needsList = given.some((l) => !KNOWN_IDS.has(l));
+    const labels = needsList
+      ? ((await api.users.labels.list({ userId: ME })).data.labels ?? [])
+      : [];
+    return given.map((l) => {
+      if (KNOWN_IDS.has(l)) return l;
+      const found =
+        labels.find((x) => x.id === l) ??
+        labels.find((x) => x.name?.toLowerCase() === l.toLowerCase());
+      if (!found?.id) throw new InvalidInput(`Unknown label "${l.slice(0, 100)}".`);
+      if (DELETE_LABELS.has(found.id)) throw new InvalidInput(TRASH_REFUSED);
+      return found.id;
+    });
+  };
+
+  const applyLabels = async (
+    target: LabelTarget,
+    add: string[],
+    remove: string[],
+  ): Promise<{ modified: number }> => {
+    const { message_ids: messageIds, thread_ids: threadIds } = target;
+    const hasMessages = messageIds !== undefined && messageIds.length > 0;
+    const hasThreads = threadIds !== undefined && threadIds.length > 0;
+    if (hasMessages === hasThreads) throw new InvalidInput('Give message_ids or thread_ids.');
+    if (hasMessages && messageIds.length > MAX_MESSAGE_IDS) {
+      throw new InvalidInput(`Give at most ${MAX_MESSAGE_IDS} message_ids per call.`);
+    }
+    if (hasThreads && threadIds.length > MAX_THREAD_IDS) {
+      throw new InvalidInput(`Give at most ${MAX_THREAD_IDS} thread_ids per call.`);
+    }
+    if (add.length === 0 && remove.length === 0) {
+      throw new InvalidInput('Give at least one label to add or remove.');
+    }
+    // Refusals and unknown names are settled before any write.
+    const resolved = await resolveLabels([...add, ...remove]);
+    const addLabelIds = resolved.slice(0, add.length);
+    const removeLabelIds = resolved.slice(add.length);
+    if (hasMessages) {
+      await api.users.messages.batchModify({
+        userId: ME,
+        requestBody: { ids: messageIds, addLabelIds, removeLabelIds },
+      });
+      return { modified: messageIds.length };
+    }
+    const threads = threadIds as string[];
+    await inBatches(threads, THREADS_IN_FLIGHT, (id) =>
+      api.users.threads.modify({ userId: ME, id, requestBody: { addLabelIds, removeLabelIds } }),
+    );
+    return { modified: threads.length };
+  };
 
   return [
     defineTool({
@@ -385,6 +477,49 @@ export const gmailWriteTools: ToolFactory = ({ auth, person }): ToolDefinition[]
             return { sent: true, id: data.id, thread_id: data.threadId };
           },
         }),
+    }),
+
+    defineTool({
+      name: 'gmail_modify_labels',
+      description: `Adds and removes labels on messages or threads. Labels are ids or names (case-insensitive); creating labels isn't offered. Give message_ids (up to ${MAX_MESSAGE_IDS}) or thread_ids (up to ${MAX_THREAD_IDS}), not both. Trash and spam aren't available.`,
+      inputSchema: {
+        ...targetInput,
+        add: z.array(z.string()).optional().describe('Labels to add (ids or names)'),
+        remove: z.array(z.string()).optional().describe('Labels to remove (ids or names)'),
+      },
+      annotations: labelAnnotations,
+      service: 'gmail',
+      level: 'modify',
+      untrusted: false,
+      handler: ({ message_ids, thread_ids, add, remove }) =>
+        applyLabels({ message_ids, thread_ids }, add ?? [], remove ?? []),
+    }),
+
+    defineTool({
+      name: 'gmail_mark_read',
+      description: `Marks messages or threads read (read: true) or unread (read: false). Give message_ids (up to ${MAX_MESSAGE_IDS}) or thread_ids (up to ${MAX_THREAD_IDS}), not both.`,
+      inputSchema: {
+        ...targetInput,
+        read: z.boolean().describe('true marks read, false marks unread'),
+      },
+      annotations: labelAnnotations,
+      service: 'gmail',
+      level: 'modify',
+      untrusted: false,
+      handler: ({ message_ids, thread_ids, read }) =>
+        applyLabels({ message_ids, thread_ids }, read ? [] : ['UNREAD'], read ? ['UNREAD'] : []),
+    }),
+
+    defineTool({
+      name: 'gmail_archive',
+      description: `Archives messages or threads: removes them from the inbox, keeping them in All Mail. Give message_ids (up to ${MAX_MESSAGE_IDS}) or thread_ids (up to ${MAX_THREAD_IDS}), not both.`,
+      inputSchema: targetInput,
+      annotations: labelAnnotations,
+      service: 'gmail',
+      level: 'modify',
+      untrusted: false,
+      handler: ({ message_ids, thread_ids }) =>
+        applyLabels({ message_ids, thread_ids }, [], ['INBOX']),
     }),
   ];
 };
