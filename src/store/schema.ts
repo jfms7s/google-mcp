@@ -8,7 +8,7 @@ const MIGRATIONS: readonly string[] = [
     added_at TEXT NOT NULL
   );
   CREATE TABLE people (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     google_sub TEXT NOT NULL UNIQUE,
     email TEXT NOT NULL UNIQUE,
     refresh_token TEXT NOT NULL,

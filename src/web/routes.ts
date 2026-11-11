@@ -6,7 +6,7 @@ import { seal, unseal } from '../crypto/seal.js';
 import { newPersonalToken } from '../crypto/tokens.js';
 import { sign, verify } from '../crypto/signed.js';
 import type { GoogleAccess } from '../google/oauth.js';
-import type { Person, Store } from '../store/store.js';
+import type { AllowedEntry, Person, Store } from '../store/store.js';
 import type { Html } from './html.js';
 import {
   NOT_INVITED,
@@ -44,8 +44,10 @@ const SIGN_IN_FAILED = 'Sign-in failed, try again.';
 const EMAIL_TAKEN = 'This email is already linked to another Google account. Ask the owner.';
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
 
-const isUniqueViolation = (error: unknown): boolean =>
-  (error as { code?: string }).code?.startsWith('SQLITE_CONSTRAINT') ?? false;
+const isEmailTaken = (error: unknown): boolean => {
+  const { code, message } = error as { code?: string; message?: string };
+  return code === 'SQLITE_CONSTRAINT_UNIQUE' && (message ?? '').includes('people.email');
+};
 
 export function webRouter(deps: WebDeps): express.Router {
   const { store, google, keys, sessionSecret, publicUrl } = deps;
@@ -80,7 +82,8 @@ export function webRouter(deps: WebDeps): express.Router {
     const session = readSession(cookies[SESSION_COOKIE], sessionSecret, Date.now());
     if (!session) return undefined;
     const person = store.getPerson(session.personId);
-    return person && { person, session, csrf: csrfToken(session, sessionSecret) };
+    if (!person || person.googleSub !== session.sub) return undefined;
+    return { person, session, csrf: csrfToken(session, sessionSecret) };
   };
 
   const isOwner = (person: Person): boolean => person.email === ownerEmail;
@@ -184,7 +187,7 @@ export function webRouter(deps: WebDeps): express.Router {
         scopes: exchanged.scopes,
       });
     } catch (error) {
-      if (!isUniqueViolation(error)) throw error;
+      if (!isEmailTaken(error)) throw error;
       await revokeQuietly(exchanged.refreshToken);
       return page(res, 409, messagePage('Sign-in failed', EMAIL_TAKEN));
     }
@@ -193,7 +196,7 @@ export function webRouter(deps: WebDeps): express.Router {
     google.drop(person.id);
     res.cookie(
       SESSION_COOKIE,
-      issueSession(person.id, sessionSecret, Date.now()),
+      issueSession(person, sessionSecret, Date.now()),
       cookieOptions(SESSION_TTL_MS),
     );
     res.redirect(303, '/');
@@ -233,7 +236,8 @@ export function webRouter(deps: WebDeps): express.Router {
   router.post('/tokens/:id/revoke', (req, res) => {
     const signed = postAuth(req, res);
     if (!signed) return;
-    store.revokeToken(signed.person.id, Number(req.params.id));
+    const id = Number(req.params.id);
+    if (Number.isSafeInteger(id) && id > 0) store.revokeToken(signed.person.id, id);
     res.redirect(303, '/');
   });
 
@@ -261,11 +265,24 @@ export function webRouter(deps: WebDeps): express.Router {
     return signed;
   };
 
+  const withOwner = (entries: AllowedEntry[]): AllowedEntry[] => {
+    if (entries.some((e) => e.email === ownerEmail)) return entries;
+    const person = store.getPersonByEmail(ownerEmail);
+    return [
+      {
+        email: ownerEmail,
+        addedAt: new Date(0),
+        person: (person && { id: person.id, lastSeenAt: person.lastSeenAt }) ?? null,
+      },
+      ...entries,
+    ];
+  };
+
   const adminView = (res: Response, signed: Signed, status: number, error?: string): void =>
     page(
       res,
       status,
-      adminPage({ entries: store.listAllowed(), ownerEmail, csrf: signed.csrf, error }),
+      adminPage({ entries: withOwner(store.listAllowed()), ownerEmail, csrf: signed.csrf, error }),
     );
 
   router.get('/admin', (req, res) => {
@@ -287,10 +304,18 @@ export function webRouter(deps: WebDeps): express.Router {
     if (!signed) return;
     const email = field(req, 'email').trim().toLowerCase();
     if (email === ownerEmail) return adminView(res, signed, 400, "The owner can't be removed.");
+    // First, so a sign-in racing the slow Google revoke can't pass the allow check.
+    store.disallowEmail(email);
     const person = store.getPersonByEmail(email);
     if (person) await disconnect(person);
-    store.disallowEmail(email);
     res.redirect(303, '/admin');
+  });
+
+  // Never show the error: it can carry internals.
+  // Express recognises error handlers by their four parameters.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  router.use((_err: unknown, _req: Request, res: Response, _next: express.NextFunction) => {
+    page(res, 500, messagePage('Error', 'Something went wrong. Try again.'));
   });
 
   return router;

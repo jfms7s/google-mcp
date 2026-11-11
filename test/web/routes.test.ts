@@ -204,6 +204,45 @@ describe('sign-in', () => {
     expect(store.getPersonByEmail('ann@example.com')!.googleSub).toBe('sub-1');
   });
 
+  it('a non-email constraint error is a generic 500, not the 409', async () => {
+    vi.spyOn(store, 'upsertPerson').mockImplementation(() => {
+      throw Object.assign(new Error('UNIQUE constraint failed: people.google_sub'), {
+        code: 'SQLITE_CONSTRAINT_UNIQUE',
+      });
+    });
+    const { res, text } = await new Browser().signIn();
+    expect(res.status).toBe(500);
+    expect(text).not.toContain('already linked');
+    expect(text).not.toContain('google_sub');
+  });
+
+  it("a deleted person's session and csrf don't work for the next person with the same id", async () => {
+    const a = new Browser();
+    await a.signIn();
+    const staleCsrf = await a.csrf();
+    const idA = store.getPersonByEmail('ann@example.com')!.id;
+    store.deletePerson(idA);
+    store.allowEmail('bob@example.com');
+    google.exchange.mockResolvedValue(
+      exchanged({ email: 'bob@example.com', sub: 'sub-bob', refreshToken: 'refresh-bob' }),
+    );
+    await new Browser().signIn();
+    expect(store.getPersonByEmail('bob@example.com')!.id).not.toBe(idA);
+    // Same id even if the store reused it: force the case by hand.
+    store.deletePerson(store.getPersonByEmail('bob@example.com')!.id);
+    const person = store.upsertPerson({
+      googleSub: 'sub-bob',
+      email: 'bob@example.com',
+      sealedRefreshToken: 'x',
+      scopes: ALL_SCOPES,
+    });
+    expect(person.id).not.toBe(idA);
+    expect((await a.req('/')).text).toContain('Sign in with Google');
+    const { res } = await a.req('/tokens', { form: { csrf: staleCsrf, name: 'x', level: 'read' } });
+    expect(res.status).toBe(303);
+    expect(store.listTokens(person.id)).toHaveLength(0);
+  });
+
   it('partial grant shows Drive "not approved" and a Re-approve link', async () => {
     google.exchange.mockResolvedValue(
       exchanged({ scopes: ALL_SCOPES.filter((s) => s !== SERVICE_SCOPES.drive.read) }),
@@ -410,6 +449,23 @@ describe('admin', () => {
     await o.req('/admin/remove', { form: { csrf: await o.csrf(), email: 'ann@example.com' } });
     expect(store.isAllowed('ann@example.com')).toBe(false);
     expect(google.revoke).not.toHaveBeenCalled();
+  });
+
+  it('the owner row shows even when the allow-list table lacks it', async () => {
+    const o = await ownerBrowser();
+    store.disallowEmail(OWNER);
+    const { text } = await o.req('/admin');
+    expect(text).toContain(OWNER);
+    expect(text).toContain('owner');
+  });
+
+  it('a non-numeric token id redirects without touching the store', async () => {
+    const b = new Browser();
+    await b.signIn();
+    const spy = vi.spyOn(store, 'revokeToken');
+    const { res } = await b.req('/tokens/abc/revoke', { form: { csrf: await b.csrf() } });
+    expect(res.status).toBe(303);
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it("owner can't remove self", async () => {
