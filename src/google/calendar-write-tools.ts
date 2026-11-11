@@ -48,14 +48,19 @@ function checkDate(input: string): string {
   return input;
 }
 
-const stamp = (value: string, allDay: boolean): calendar_v3.Schema$EventDateTime =>
-  allDay ? { date: value, dateTime: null } : { dateTime: value, date: null };
+/** Timed values always carry a time zone: Google needs one on recurring events. */
+const stamp = (
+  value: string,
+  allDay: boolean,
+  timeZone: string,
+): calendar_v3.Schema$EventDateTime =>
+  allDay ? { date: value, dateTime: null } : { dateTime: value, timeZone, date: null };
 
 const emails = (attendees: Attendee[]): string[] => attendees.map((a) => a.email ?? '');
 
 export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
   const api = calendarApi(ctx.auth);
-  const { convert } = zoneConverter(api);
+  const { convert, timeZone } = zoneConverter(api);
   const me = ctx.person.email;
 
   /** Start and end for a new event, checked: `end` is exclusive for all-day events. */
@@ -123,13 +128,14 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
             notifies,
           }),
           run: async () => {
+            const zone = allDay ? '' : await timeZone();
             const { data } = await api.events.insert({
               calendarId: id,
               sendUpdates: notifies.length > 0 ? 'all' : 'none',
               requestBody: {
                 summary: input.summary,
-                start: allDay ? { date: times.start } : { dateTime: times.start },
-                end: allDay ? { date: times.end } : { dateTime: times.end },
+                start: allDay ? { date: times.start } : { dateTime: times.start, timeZone: zone },
+                end: allDay ? { date: times.end } : { dateTime: times.end, timeZone: zone },
                 ...(input.location === undefined ? {} : { location: input.location }),
                 ...(input.description === undefined ? {} : { description: input.description }),
                 ...(guests.length ? { attendees: guests.map((email) => ({ email })) } : {}),
@@ -153,8 +159,16 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
         all_day: z.boolean().optional().describe('Make it all-day or timed; give start with it'),
         location: z.string().optional().describe('New location'),
         description: descriptionInput.optional(),
-        add_attendees: z.array(z.string()).optional().describe('Guest emails to add'),
-        remove_attendees: z.array(z.string()).optional().describe('Guest emails to remove'),
+        add_attendees: z
+          .array(z.string())
+          .max(ATTENDEES_MAX)
+          .optional()
+          .describe('Guest emails to add'),
+        remove_attendees: z
+          .array(z.string())
+          .max(ATTENDEES_MAX)
+          .optional()
+          .describe('Guest emails to remove'),
         confirm: confirmInput,
       },
       annotations: write,
@@ -214,8 +228,11 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
             endIn = oldEnd;
           }
           const times = await resolveTimes(startIn, endIn, allDay);
-          patch.start = stamp(times.start, allDay);
-          patch.end = stamp(times.end, allDay);
+          const zone = allDay
+            ? ''
+            : (event.start?.timeZone ?? event.end?.timeZone ?? (await timeZone()));
+          patch.start = stamp(times.start, allDay, zone);
+          patch.end = stamp(times.end, allDay, zone);
           changes.start = { before: oldStart, after: times.start };
           changes.end = { before: oldEnd, after: times.end };
         }

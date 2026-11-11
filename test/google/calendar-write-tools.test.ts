@@ -1,7 +1,7 @@
 import { OAuth2Client } from 'google-auth-library';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { calendarWriteTools } from '../../src/google/calendar-write-tools.js';
 import { describeError } from '../../src/google/errors.js';
 import { GOOGLE_RETRY, redactGoogleError } from '../../src/google/oauth.js';
@@ -94,6 +94,8 @@ function stored(event: Record<string, unknown>, id = 'ev1'): Captured {
   return seen;
 }
 
+beforeEach(() => server.use(zone()));
+
 const organizer = { email: ME, self: true };
 const timed = {
   summary: 'Sync',
@@ -113,8 +115,8 @@ describe('calendar_create_event', () => {
     expect(seen.sendUpdates).toBe('none');
     expect(seen.body).toMatchObject({
       summary: 'Lunch',
-      start: { dateTime: '2026-12-01T12:00:00.000Z' },
-      end: { dateTime: '2026-12-01T13:00:00.000Z' },
+      start: { dateTime: '2026-12-01T12:00:00.000Z', timeZone: 'Europe/Lisbon' },
+      end: { dateTime: '2026-12-01T13:00:00.000Z', timeZone: 'Europe/Lisbon' },
     });
     expect(data.id).toBe('new1');
   });
@@ -159,12 +161,18 @@ describe('calendar_create_event', () => {
     server.use(zone('America/New_York'));
     const seen = insert();
     await call('calendar_create_event', { summary: 'A', start: '2026-07-01T09:00:00' });
-    expect(seen.body?.start).toEqual({ dateTime: '2026-07-01T13:00:00.000Z' });
+    expect(seen.body?.start).toEqual({
+      dateTime: '2026-07-01T13:00:00.000Z',
+      timeZone: 'America/New_York',
+    });
     server.resetHandlers();
     server.use(zone('Europe/Lisbon'));
     const second = insert();
     await call('calendar_create_event', { summary: 'A', start: '2026-07-01T09:00:00' });
-    expect(second.body?.start).toEqual({ dateTime: '2026-07-01T08:00:00.000Z' });
+    expect(second.body?.start).toEqual({
+      dateTime: '2026-07-01T08:00:00.000Z',
+      timeZone: 'Europe/Lisbon',
+    });
   });
 
   it('all-day default end is the next day', async () => {
@@ -190,18 +198,21 @@ describe('calendar_create_event', () => {
     expect(seen.calls).toBe(0);
   });
 
-  it('refuses over-long summaries and too many attendees before any call', async () => {
-    const long = await call('calendar_create_event', {
-      summary: 'x'.repeat(1001),
-      start: '2026-12-01T12:00:00Z',
-    });
-    expect(long.isError).toBe(true);
-    const many = await call('calendar_create_event', {
-      summary: 'x',
-      start: '2026-12-01T12:00:00Z',
-      attendees: Array.from({ length: 51 }, (_, i) => `p${i}@example.com`),
-    });
-    expect(many.isError).toBe(true);
+  it('refuses over-long summaries, descriptions and too many attendees before any call', async () => {
+    const seen = insert();
+    const base = { summary: 'x', start: '2026-12-01T12:00:00Z' };
+    const cases: [Record<string, unknown>, string][] = [
+      [{ summary: 'x'.repeat(1001) }, 'summary'],
+      [{ description: 'x'.repeat(8001) }, 'description'],
+      [{ attendees: Array.from({ length: 51 }, (_, i) => `p${i}@example.com`) }, 'attendees'],
+    ];
+    for (const [extra, field] of cases) {
+      const { text, isError } = await call('calendar_create_event', { ...base, ...extra });
+      expect(isError).toBe(true);
+      expect(text).toContain(field);
+      expect(text).toMatch(/Too big: expected \w+ to have <=\d+/);
+    }
+    expect(seen.calls).toBe(0);
   });
 
   it('insert 503 is posted once and returns the write copy', async () => {
@@ -294,6 +305,36 @@ describe('calendar_update_event', () => {
     expect(seen.calls).toBe(0);
   });
 
+  it('time change sends the stored time zone with start and end', async () => {
+    const seen = stored({
+      ...timed,
+      start: { dateTime: '2026-12-01T10:00:00Z', timeZone: 'Europe/Lisbon' },
+    });
+    await call('calendar_update_event', { event_id: 'ev1', start: '2026-12-01T12:00:00Z' });
+    expect(seen.body).toMatchObject({
+      start: { dateTime: '2026-12-01T12:00:00.000Z', timeZone: 'Europe/Lisbon' },
+      end: { dateTime: '2026-12-01T13:00:00.000Z', timeZone: 'Europe/Lisbon' },
+    });
+  });
+
+  it('51 add_attendees is refused with no request at all', async () => {
+    let requests = 0;
+    const count = () => (requests += 1);
+    server.events.on('request:start', count);
+    try {
+      const { text, isError } = await call('calendar_update_event', {
+        event_id: 'ev1',
+        add_attendees: Array.from({ length: 51 }, (_, i) => `p${i}@example.com`),
+      });
+      expect(isError).toBe(true);
+      expect(text).toContain('add_attendees');
+      expect(text).toMatch(/Too big: expected \w+ to have <=50/);
+    } finally {
+      server.events.removeListener('request:start', count);
+    }
+    expect(requests).toBe(0);
+  });
+
   it('removing the last guest needs no confirm', async () => {
     const seen = stored(withGuests);
     await call('calendar_update_event', {
@@ -331,6 +372,19 @@ describe('calendar_respond_event', () => {
         invited.attendees[2],
       ],
     });
+  });
+
+  it('respond comment over 1000 characters is refused before any request', async () => {
+    const seen = stored(invited);
+    const { text, isError } = await call('calendar_respond_event', {
+      event_id: 'ev1',
+      response: 'accepted',
+      comment: 'x'.repeat(1001),
+    });
+    expect(isError).toBe(true);
+    expect(text).toContain('comment');
+    expect(text).toMatch(/Too big: expected \w+ to have <=1000/);
+    expect(seen.calls).toBe(0);
   });
 
   it('respond when not a guest refused', async () => {
