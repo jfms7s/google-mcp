@@ -64,18 +64,23 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
   const me = ctx.person.email;
 
   /** Start and end for a new event, checked: `end` is exclusive for all-day events. */
-  async function resolveTimes(start: string, end: string | undefined, allDay: boolean) {
+  async function resolveTimes(
+    calendarId: string,
+    start: string,
+    end: string | undefined,
+    allDay: boolean,
+  ) {
     if (allDay) {
       const s = checkDate(start);
       const e = end === undefined ? addDays(s, 1) : checkDate(end);
       if (e <= s) throw new InvalidInput(END_BEFORE_START);
       return { start: s, end: e };
     }
-    const s = await convert(start);
+    const s = await convert(start, calendarId);
     const e =
       end === undefined
         ? new Date(Date.parse(s) + DEFAULT_MINUTES * 60_000).toISOString()
-        : await convert(end);
+        : await convert(end, calendarId);
     if (Date.parse(e) <= Date.parse(s)) throw new InvalidInput(END_BEFORE_START);
     return { start: s, end: e };
   }
@@ -83,7 +88,7 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
   return [
     defineTool({
       name: 'calendar_create_event',
-      description: `Creates an event. Times without an offset are read in the person's time zone; the end defaults to one hour after the start. For all-day events give YYYY-MM-DD dates with all_day: true; the end is exclusive and defaults to the next day. Guests are emailed an invitation, so ${CONFIRM_NOTE} An event with no guests (or only the person) is created at once. ${UNTRUSTED_NOTE}`,
+      description: `Creates an event. Times without an offset are read in the time zone of the calendar (calendar_id); the end defaults to one hour after the start. For all-day events give YYYY-MM-DD dates with all_day: true; the end is exclusive and defaults to the next day. Guests are emailed an invitation, so ${CONFIRM_NOTE} An event with no guests (or only the person) is created at once. ${UNTRUSTED_NOTE}`,
       inputSchema: {
         calendar_id: calendarId,
         summary: summaryInput,
@@ -106,7 +111,7 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
       handler: async (input) => {
         const id = input.calendar_id ?? 'primary';
         const allDay = input.all_day ?? false;
-        const times = await resolveTimes(input.start, input.end, allDay);
+        const times = await resolveTimes(id, input.start, input.end, allDay);
         const guests = input.attendees ?? [];
         const notifies = others(
           guests.map((email) => ({ email })),
@@ -128,7 +133,7 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
             notifies,
           }),
           run: async () => {
-            const zone = allDay ? '' : await timeZone();
+            const zone = allDay ? '' : await timeZone(id);
             const { data } = await api.events.insert({
               calendarId: id,
               sendUpdates: notifies.length > 0 ? 'all' : 'none',
@@ -149,7 +154,7 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
 
     defineTool({
       name: 'calendar_update_event',
-      description: `Changes an event the person organizes; only the fields you give change. An instance id from calendar_list_events changes that one occurrence; the recurring event id changes the whole series. Changing the time of a guest event, or adding a guest, emails the guests, so ${CONFIRM_NOTE} ${UNTRUSTED_NOTE}`,
+      description: `Changes an event the person organizes; only the fields you give change. An instance id from calendar_list_events changes that one occurrence; the recurring event id changes the whole series. Changing the time of a guest event, adding a guest, or removing a guest other than the person emails the guests, so ${CONFIRM_NOTE} ${UNTRUSTED_NOTE}`,
       inputSchema: {
         event_id: z.string().describe('Event id from calendar_list_events'),
         calendar_id: calendarId,
@@ -223,14 +228,14 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
           if (endIn === undefined && input.start !== undefined && allDay === wasAllDay) {
             endIn = allDay
               ? addDays(checkDate(input.start), Math.round(span / DAY_MS))
-              : new Date(Date.parse(await convert(input.start)) + span).toISOString();
+              : new Date(Date.parse(await convert(input.start, id)) + span).toISOString();
           } else if (endIn === undefined && allDay === wasAllDay) {
             endIn = oldEnd;
           }
-          const times = await resolveTimes(startIn, endIn, allDay);
+          const times = await resolveTimes(id, startIn, endIn, allDay);
           const zone = allDay
             ? ''
-            : (event.start?.timeZone ?? event.end?.timeZone ?? (await timeZone()));
+            : (event.start?.timeZone ?? event.end?.timeZone ?? (await timeZone(id)));
           patch.start = stamp(times.start, allDay, zone);
           patch.end = stamp(times.end, allDay, zone);
           changes.start = { before: oldStart, after: times.start };
@@ -257,15 +262,27 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
 
         if (Object.keys(patch).length === 0) throw new InvalidInput('Nothing to change.');
         const notifies = others(after, me);
+        const kept = new Set(after.map((a) => (a.email ?? '').toLowerCase()));
+        // Guests taken off the event are told too.
+        const cancelled = others(
+          (event.attendees ?? []).filter((a) => !kept.has((a.email ?? '').toLowerCase())),
+          me,
+        );
         return confirmed({
-          needed: notifies.length > 0,
+          needed: notifies.length + cancelled.length > 0,
           confirm: input.confirm,
-          preview: () => ({ action: 'update_event', event_id: input.event_id, changes, notifies }),
+          preview: () => ({
+            action: 'update_event',
+            event_id: input.event_id,
+            changes,
+            notifies,
+            cancelled,
+          }),
           run: async () => {
             const { data } = await api.events.patch({
               calendarId: id,
               eventId: input.event_id,
-              sendUpdates: notifies.length > 0 ? 'all' : 'none',
+              sendUpdates: notifies.length + cancelled.length > 0 ? 'all' : 'none',
               requestBody: patch,
             });
             return shapeEvent(data, id);

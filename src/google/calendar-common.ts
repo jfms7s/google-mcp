@@ -36,21 +36,27 @@ export function shapeEvent(e: Event, calendarId: string) {
 }
 
 /**
- * The person's time zone, fetched at most once per converter (each MCP request builds
- * its tools fresh), and only when an input has no offset.
+ * A calendar's time zone (default: the person's primary calendar), fetched at most once
+ * per calendar id per converter (each MCP request builds its tools fresh), and only when
+ * an input has no offset.
  */
 export function zoneConverter(api: calendar_v3.Calendar): {
-  timeZone(): Promise<string>;
-  convert(input: string): Promise<string>;
+  timeZone(calendarId?: string): Promise<string>;
+  convert(input: string, calendarId?: string): Promise<string>;
 } {
-  let zone: Promise<string> | undefined;
-  const timeZone = (): Promise<string> =>
-    (zone ??= api.calendarList
-      .get({ calendarId: 'primary' })
-      .then((r) => r.data.timeZone ?? 'UTC'));
+  const zones = new Map<string, Promise<string>>();
+  const timeZone = (calendarId = 'primary'): Promise<string> => {
+    let zone = zones.get(calendarId);
+    if (!zone) {
+      zone = api.calendarList.get({ calendarId }).then((r) => r.data.timeZone ?? 'UTC');
+      zones.set(calendarId, zone);
+    }
+    return zone;
+  };
   return {
     timeZone,
-    convert: async (input) => toRfc3339(input, hasOffset(input) ? 'UTC' : await timeZone()),
+    convert: async (input, calendarId) =>
+      toRfc3339(input, hasOffset(input) ? 'UTC' : await timeZone(calendarId)),
   };
 }
 

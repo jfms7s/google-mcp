@@ -175,6 +175,31 @@ describe('calendar_create_event', () => {
     });
   });
 
+  it("offsetless start is read in the named calendar's zone, not primary's", async () => {
+    server.use(
+      http.get(`${API}/users/me/calendarList/work`, () =>
+        HttpResponse.json({ id: 'work', timeZone: 'America/New_York' }),
+      ),
+    );
+    const seen: Captured = { calls: 0 };
+    server.use(
+      http.post(`${API}/calendars/work/events`, async ({ request }) => {
+        seen.calls += 1;
+        seen.body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ id: 'new1', ...seen.body });
+      }),
+    );
+    await call('calendar_create_event', {
+      calendar_id: 'work',
+      summary: 'A',
+      start: '2026-07-01T09:00:00',
+    });
+    expect(seen.body?.start).toEqual({
+      dateTime: '2026-07-01T13:00:00.000Z',
+      timeZone: 'America/New_York',
+    });
+  });
+
   it('all-day default end is the next day', async () => {
     const seen = insert();
     await call('calendar_create_event', {
@@ -347,14 +372,32 @@ describe('calendar_update_event', () => {
     expect(requests).toBe(0);
   });
 
-  it('removing the last guest needs no confirm', async () => {
+  it('removing the last guest needs confirm, lists them as cancelled, then sends updates', async () => {
     const seen = stored(withGuests);
-    await call('calendar_update_event', {
-      event_id: 'ev1',
-      remove_attendees: ['ZOE@example.com'],
-    });
-    expect(seen.sendUpdates).toBe('none');
+    const args = { event_id: 'ev1', remove_attendees: ['ZOE@example.com'] };
+    const { data } = await call('calendar_update_event', args);
+    expect(data.requires).toBe('confirm: true');
+    expect(data.preview).toMatchObject({ notifies: [], cancelled: ['zoe@example.com'] });
+    expect(seen.calls).toBe(0);
+    await call('calendar_update_event', { ...args, confirm: true });
+    expect(seen.sendUpdates).toBe('all');
     expect(seen.body).toEqual({ attendees: [withGuests.attendees[0]] });
+  });
+
+  it('removing one of two guests lists the removed one in cancelled', async () => {
+    const seen = stored({
+      ...withGuests,
+      attendees: [...withGuests.attendees, { email: 'ana@example.com' }],
+    });
+    const { data } = await call('calendar_update_event', {
+      event_id: 'ev1',
+      remove_attendees: ['ana@example.com'],
+    });
+    expect(data.preview).toMatchObject({
+      notifies: ['zoe@example.com'],
+      cancelled: ['ana@example.com'],
+    });
+    expect(seen.calls).toBe(0);
   });
 });
 
