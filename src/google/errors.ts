@@ -64,8 +64,9 @@ export function isReauth(error: unknown): boolean {
  * short error codes: never the request URL, headers, response body or query text.
  */
 export function describeError(error: unknown, publicUrl: URL): string {
-  const reauth = `Your Google access was revoked or expired. Sign in again at ${publicUrl.href}.`;
-  const approve = `Approve the new permissions at ${publicUrl.href}.`;
+  const base = publicUrl.href.replace(/\/$/, '');
+  const reauth = `Your Google access was revoked or expired. Sign in again at ${base}.`;
+  const approve = `Approve the new permissions at ${base}.`;
   if (error instanceof ReauthRequired) return reauth;
   if (error instanceof ScopeMissing) return approve;
   const { status, oauthError, reasons } = shapeOf(error);

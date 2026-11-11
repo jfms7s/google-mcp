@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { inspect } from 'node:util';
 import { http, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { REQUESTED_SCOPES } from '../../src/access.js';
@@ -164,7 +165,7 @@ describe('errors from a real refresh', () => {
       .catch((e: unknown) => e);
     const text = describeError(error, publicUrl);
     expect(text).toBe(
-      'Your Google access was revoked or expired. Sign in again at https://google-mcp.example.com/.',
+      'Your Google access was revoked or expired. Sign in again at https://google-mcp.example.com.',
     );
     expect(text).not.toContain(REFRESH);
   });
@@ -190,7 +191,7 @@ describe('errors from a real refresh', () => {
       .request({ url: 'https://www.googleapis.com/gmail/v1/users/me/profile' })
       .catch((e: unknown) => e);
     expect(describeError(error, publicUrl)).toBe(
-      'Approve the new permissions at https://google-mcp.example.com/.',
+      'Approve the new permissions at https://google-mcp.example.com.',
     );
   });
 
@@ -209,6 +210,39 @@ describe('errors from a real refresh', () => {
     expect(text).toBe('Google is rate-limiting or unavailable; try again shortly.');
     expect(text).not.toContain('ya29.');
     expect(text).not.toContain(REFRESH);
+  });
+});
+
+describe('raw errors are redacted', () => {
+  it('a failed refresh does not carry the refresh token', async () => {
+    mock.token = [{ status: 400, body: { error: 'invalid_grant' } }];
+    const error = await access()
+      .clientFor(person())
+      .getAccessToken()
+      .catch((e: unknown) => e);
+    expect(inspect(error, { depth: 10 })).not.toContain(REFRESH);
+  });
+
+  it('a failed API GET does not carry the query text', async () => {
+    mock.token = [okToken()];
+    googleServer.use(
+      http.get('https://www.googleapis.com/gmail/v1/users/me/messages', () =>
+        HttpResponse.json({ error: { code: 404 } }, { status: 404 }),
+      ),
+    );
+    const error = await access()
+      .clientFor(person())
+      .request({ url: 'https://www.googleapis.com/gmail/v1/users/me/messages?q=secret-query' })
+      .catch((e: unknown) => e);
+    expect(inspect(error, { depth: 10 })).not.toContain('secret-query');
+  });
+
+  it('a failed exchange does not carry the code', async () => {
+    mock.token = [{ status: 400, body: { error: 'invalid_grant' } }];
+    const error = await access()
+      .exchange('auth-code-secret')
+      .catch((e: unknown) => e);
+    expect(inspect(error, { depth: 10 })).not.toContain('auth-code-secret');
   });
 });
 

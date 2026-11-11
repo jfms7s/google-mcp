@@ -40,9 +40,52 @@ export const GOOGLE_RETRY = {
       [429, 429],
       [500, 599],
     ],
-    httpMethodsToRetry: ['GET', 'HEAD', 'PUT', 'POST', 'OPTIONS', 'DELETE'],
+    // Safe methods only: a re-sent write could act twice.
+    httpMethodsToRetry: ['GET', 'HEAD', 'OPTIONS'],
   },
 };
+
+type RedactableResponse = {
+  status?: number;
+  statusText?: string;
+  data?: unknown;
+  config?: RedactableConfig;
+};
+type Redactable = { config?: RedactableConfig; response?: RedactableResponse };
+type RedactableConfig = { data?: unknown; body?: unknown; headers?: unknown; url?: URL | string };
+
+function scrub(config: RedactableConfig | undefined): void {
+  if (!config) return;
+  // Form bodies carry refresh tokens and authorization codes.
+  delete config.data;
+  delete config.body;
+  // Authorization headers carry access tokens.
+  delete config.headers;
+  // Query strings carry search text and tokens.
+  if (config.url instanceof URL) {
+    config.url.search = '';
+    config.url.hash = '';
+  } else if (typeof config.url === 'string') {
+    config.url = config.url.split(/[?#]/)[0]!;
+  }
+}
+
+/**
+ * gaxios's default redactor misses refresh tokens, codes and query text, and a
+ * raw error is easy to log by accident. Runs on the final error only, after retries.
+ */
+export function redactGoogleError<T>(error: T): T {
+  const e = error as Redactable;
+  scrub(e.config);
+  if (e.response) {
+    scrub(e.response.config);
+    // The fetch Response keeps the full request URL in its internals, so keep only
+    // what describeError needs.
+    const { status, statusText, data, config } = e.response;
+    e.response = { status, statusText, data, config };
+  }
+  return error;
+}
 
 // Decrypted refresh tokens stay in memory only while someone is using them.
 const IDLE_EVICT_MS = 60 * 60 * 1000;
@@ -64,7 +107,7 @@ export class GoogleAccess {
       clientId: this.#opts.clientId,
       clientSecret: this.#opts.clientSecret,
       redirectUri: this.#opts.redirectUri,
-      transporterOptions: structuredClone(GOOGLE_RETRY),
+      transporterOptions: { ...structuredClone(GOOGLE_RETRY), errorRedactor: redactGoogleError },
     });
   }
 

@@ -3,8 +3,8 @@ import { describeError, isReauth, ReauthRequired, ScopeMissing } from '../../src
 
 const url = new URL('https://google-mcp.example.com');
 const REAUTH =
-  'Your Google access was revoked or expired. Sign in again at https://google-mcp.example.com/.';
-const APPROVE = 'Approve the new permissions at https://google-mcp.example.com/.';
+  'Your Google access was revoked or expired. Sign in again at https://google-mcp.example.com.';
+const APPROVE = 'Approve the new permissions at https://google-mcp.example.com.';
 
 const gaxios = (status: number, data: unknown, extra: object = {}) =>
   Object.assign(new Error('Request failed https://secret.example/?q=hunter2'), {
