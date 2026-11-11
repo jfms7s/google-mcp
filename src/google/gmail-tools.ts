@@ -1,8 +1,17 @@
-import { gmail, type gmail_v1 } from '@googleapis/gmail';
+import type { gmail_v1 } from '@googleapis/gmail';
 import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
-import { clip, htmlToPlain, trimQuoted } from '../text.js';
+import { clip, trimQuoted } from '../text.js';
 import type { ToolFactory } from '../tools.js';
+import {
+  bodyText as readBody,
+  decodeBytes,
+  gmailApi,
+  header,
+  publicAttachment,
+  walk,
+  type Walked,
+} from './gmail-message.js';
 
 const SEARCH_DEFAULT = 20;
 const SEARCH_MAX = 50;
@@ -18,82 +27,10 @@ const UNTRUSTED_NOTE =
 
 const readOnly = { readOnlyHint: true, openWorldHint: true } as const;
 
-type Part = gmail_v1.Schema$MessagePart;
 type Message = gmail_v1.Schema$Message;
 
 const clamp = (value: number | undefined, fallback: number, max: number): number =>
   Math.min(Math.max(Math.trunc(value ?? fallback), 1), max);
-
-function header(part: Part | undefined, name: string): string {
-  const lower = name.toLowerCase();
-  return part?.headers?.find((h) => h.name?.toLowerCase() === lower)?.value ?? '';
-}
-
-type Attachment = {
-  attachment_id: string;
-  part_id: string;
-  filename: string;
-  mime_type: string;
-  size: number;
-};
-
-/** A text body part: inline data, or an attachmentId when Gmail left a large body out of line. */
-type BodyRef = { charset: string; data?: string; attachmentId?: string };
-
-type FoundAttachment = Attachment & { charset: string };
-
-type Walked = { plain?: BodyRef; html?: BodyRef; attachments: FoundAttachment[] };
-
-/** What the model sees of an attachment: no internal decoding details. */
-const publicAttachment = (a: FoundAttachment): Attachment => ({
-  attachment_id: a.attachment_id,
-  part_id: a.part_id,
-  filename: a.filename,
-  mime_type: a.mime_type,
-  size: a.size,
-});
-
-function charsetOf(part: Part): string {
-  const match = /charset="?([^";\s]+)"?/i.exec(header(part, 'Content-Type'));
-  return match?.[1] ?? 'utf-8';
-}
-
-/** Decodes bytes with the part's charset, falling back to UTF-8 for unknown labels. */
-function decodeBytes(bytes: Buffer, charset: string): string {
-  try {
-    return new TextDecoder(charset, { fatal: false }).decode(bytes);
-  } catch {
-    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-  }
-}
-
-/** Walks the MIME tree, keeping the first usable text/plain and text/html bodies. */
-function walk(part: Part | undefined, found: Walked = { attachments: [] }): Walked {
-  if (!part) return found;
-  const mime = (part.mimeType ?? '').toLowerCase();
-  const attachmentId = part.body?.attachmentId ?? undefined;
-  const isBody = (mime === 'text/plain' || mime === 'text/html') && !part.filename;
-  if (isBody) {
-    const ref: BodyRef = { charset: charsetOf(part) };
-    if (attachmentId) ref.attachmentId = attachmentId;
-    else if (part.body?.data) ref.data = part.body.data;
-    else return found; // empty part counts as absent
-    if (mime === 'text/plain') found.plain ??= ref;
-    else found.html ??= ref;
-  } else if (attachmentId) {
-    found.attachments.push({
-      attachment_id: attachmentId,
-      part_id: part.partId ?? '',
-      filename: part.filename ?? '',
-      mime_type: mime,
-      size: part.body?.size ?? 0,
-      charset: charsetOf(part),
-    });
-  } else {
-    for (const child of part.parts ?? []) walk(child, found);
-  }
-  return found;
-}
 
 /** Runs `fn` over `items` with at most `limit` calls in flight, keeping order. */
 async function mapLimit<T, R>(
@@ -115,30 +52,11 @@ async function mapLimit<T, R>(
 }
 
 export const gmailTools: ToolFactory = (ctx): ToolDefinition[] => {
-  // @googleapis/gmail bundles its own google-auth-library copy, so the types differ
-  // even though the object is the same kind of client.
-  const api = gmail({ version: 'v1', auth: ctx.auth as unknown as gmail_v1.Options['auth'] });
+  const api = gmailApi(ctx.auth);
   const me = 'me';
 
-  async function refText(messageId: string, ref: BodyRef): Promise<string> {
-    let data = ref.data;
-    if (data === undefined && ref.attachmentId) {
-      const res = await api.users.messages.attachments.get({
-        userId: me,
-        messageId,
-        id: ref.attachmentId,
-      });
-      data = res.data.data ?? '';
-    }
-    return decodeBytes(Buffer.from(data ?? '', 'base64url'), ref.charset);
-  }
-
-  /** The text/plain body, else the HTML body converted to text. */
-  async function bodyText(messageId: string, walked: Walked): Promise<string> {
-    if (walked.plain) return refText(messageId, walked.plain);
-    if (walked.html) return htmlToPlain(await refText(messageId, walked.html));
-    return '';
-  }
+  const bodyText = (messageId: string, walked: Walked): Promise<string> =>
+    readBody(api, messageId, walked);
 
   return [
     defineTool({

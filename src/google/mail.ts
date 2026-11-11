@@ -1,0 +1,151 @@
+import addressparser from 'nodemailer/lib/addressparser';
+import MailComposer from 'nodemailer/lib/mail-composer';
+import { InvalidInput } from './errors.js';
+
+export type OutgoingMail = {
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  body: string;
+  threadId?: string;
+  inReplyTo?: string;
+  references?: string;
+  attachments: { filename: string; mimeType: string; content?: Buffer; size: number }[];
+};
+
+const MAX_RECIPIENTS = 50;
+const MAX_SUBJECT = 500;
+const MAX_BODY = 100_000;
+
+const ADDRESS = /^[^\s@<>,;]+@[^\s@<>,;]+$/;
+const WRAPPED = /^(.*)<([^<>]*)>$/s;
+const LINE_BREAK = /[\r\n]/;
+
+type Mailbox = { name: string; address: string };
+
+const notAnAddress = (raw: string): InvalidInput =>
+  new InvalidInput(`"${raw.slice(0, 100)}" isn't an email address.`);
+
+function unquote(name: string): string {
+  const quoted = /^"(.*)"$/s.exec(name);
+  return quoted ? quoted[1]!.replace(/\\(.)/g, '$1') : name;
+}
+
+/** Splits `Name <a@b>` or `a@b` into its parts, refusing anything else. */
+function mailbox(raw: string): Mailbox {
+  const trimmed = raw.trim();
+  const wrapped = WRAPPED.exec(trimmed);
+  const name = wrapped ? unquote(wrapped[1]!.trim()) : '';
+  const address = wrapped ? wrapped[2]!.trim() : trimmed;
+  if (/[<>]/.test(name) || !ADDRESS.test(address)) throw notAnAddress(raw);
+  return { name, address };
+}
+
+/** How a mailbox reads in a header: the name quoted when it holds address punctuation. */
+function shown({ name, address }: Mailbox): string {
+  if (!name) return address;
+  const display = /[",;:<>@()[\]\\.]/.test(name) ? `"${name.replace(/(["\\])/g, '\\$1')}"` : name;
+  return `${display} <${address}>`;
+}
+
+/** Whether `raw` passes the address rule, without saying what it is. */
+export function isAddress(raw: string): boolean {
+  try {
+    mailbox(raw);
+    return !LINE_BREAK.test(raw);
+  } catch {
+    return false;
+  }
+}
+
+/** A stored address header (`To`, `Cc`, …) as one string per mailbox, groups flattened. */
+export function splitAddresses(value: string): string[] {
+  return addressparser(value, { flatten: true })
+    .filter((m) => m.address)
+    .map((m) => shown({ name: m.name, address: m.address }));
+}
+
+const recipients = (mail: OutgoingMail): string[] => [...mail.to, ...mail.cc, ...mail.bcc];
+
+/** Refuses mail that breaks the line-break, address or size rules, before any Google call. */
+export function checkMail(mail: OutgoingMail, opts: { needRecipient: boolean }): void {
+  const all = recipients(mail);
+  if (LINE_BREAK.test(mail.subject) || all.some((a) => LINE_BREAK.test(a))) {
+    throw new InvalidInput("Line breaks aren't allowed in addresses or the subject.");
+  }
+  for (const address of all) mailbox(address);
+  if (all.length > MAX_RECIPIENTS) {
+    throw new InvalidInput(
+      `That is ${all.length} recipients; the limit is ${MAX_RECIPIENTS} across to, cc and bcc.`,
+    );
+  }
+  if (mail.subject.length > MAX_SUBJECT) {
+    throw new InvalidInput(
+      `The subject is ${mail.subject.length} characters; the limit is ${MAX_SUBJECT}.`,
+    );
+  }
+  if (mail.body.length > MAX_BODY) {
+    throw new InvalidInput(`The body is ${mail.body.length} characters; the limit is 100 000.`);
+  }
+  if (opts.needRecipient && all.length === 0) {
+    throw new InvalidInput('Give at least one recipient in to, cc or bcc.');
+  }
+}
+
+export type MailPreview = {
+  from: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  body: string;
+  attachments: { filename: string; mime_type: string; size: number }[];
+  thread_id?: string;
+};
+
+/** Exactly what `composeMime` puts in the message, in the form the model sees. */
+export function mailPreview(mail: OutgoingMail, from: string): MailPreview {
+  const list = (addresses: string[]) => addresses.map((a) => shown(mailbox(a)));
+  return {
+    from,
+    to: list(mail.to),
+    cc: list(mail.cc),
+    bcc: list(mail.bcc),
+    subject: mail.subject,
+    body: mail.body,
+    attachments: mail.attachments.map((a) => ({
+      filename: a.filename,
+      mime_type: a.mimeType,
+      size: a.size,
+    })),
+    ...(mail.threadId ? { thread_id: mail.threadId } : {}),
+  };
+}
+
+/**
+ * The raw RFC 822 message: text body only, Bcc kept (Gmail strips it when sending),
+ * non-ASCII headers RFC 2047 encoded. Mailboxes go in already split so nodemailer
+ * never re-parses a display name as more addresses.
+ */
+export async function composeMime(mail: OutgoingMail, from: string): Promise<Buffer> {
+  const attachments = mail.attachments.map((a) => {
+    if (!a.content) throw new Error('attachment content missing');
+    return { filename: a.filename, contentType: a.mimeType, content: a.content };
+  });
+  const node = new MailComposer({
+    from,
+    to: mail.to.map(mailbox),
+    cc: mail.cc.map(mailbox),
+    bcc: mail.bcc.map(mailbox),
+    subject: mail.subject,
+    text: mail.body,
+    ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}),
+    ...(mail.references ? { references: mail.references } : {}),
+    attachments,
+    disableFileAccess: true,
+    disableUrlAccess: true,
+  }).compile();
+  node.keepBcc = true;
+  return node.build();
+}

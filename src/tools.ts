@@ -3,6 +3,7 @@ import { approvals } from './access.js';
 import { calendarTools } from './google/calendar-tools.js';
 import { driveTools } from './google/drive-tools.js';
 import { gmailTools } from './google/gmail-tools.js';
+import { gmailWriteTools } from './google/gmail-write-tools.js';
 import { defineTool, type ToolDefinition } from './mcp/types.js';
 import type { Person, TokenRow } from './store/store.js';
 
@@ -38,6 +39,7 @@ export const accountTools: ToolFactory = ({ person, token, publicUrl }) => [
 export const buildTools: ToolFactory = (ctx) => [
   ...accountTools(ctx),
   ...gmailTools(ctx),
+  ...gmailWriteTools(ctx),
   ...calendarTools(ctx),
   ...driveTools(ctx),
 ];
