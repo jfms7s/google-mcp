@@ -59,6 +59,11 @@ export function isReauth(error: unknown): boolean {
   return oauthError === 'invalid_grant' || status === 401;
 }
 
+/** The copy for a Google scope the person has not approved yet. */
+export function approveCopy(publicUrl: URL): string {
+  return `Approve the new permissions at ${publicUrl.href.replace(/\/$/, '')}.`;
+}
+
 /**
  * User-facing text for a Google failure. Built only from the status and Google's
  * short error codes: never the request URL, headers, response body or query text.
@@ -66,7 +71,7 @@ export function isReauth(error: unknown): boolean {
 export function describeError(error: unknown, publicUrl: URL): string {
   const base = publicUrl.href.replace(/\/$/, '');
   const reauth = `Your Google access was revoked or expired. Sign in again at ${base}.`;
-  const approve = `Approve the new permissions at ${base}.`;
+  const approve = approveCopy(publicUrl);
   if (error instanceof ReauthRequired) return reauth;
   if (error instanceof ScopeMissing) return approve;
   const { status, oauthError, reasons } = shapeOf(error);
