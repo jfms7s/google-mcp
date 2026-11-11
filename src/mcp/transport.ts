@@ -2,16 +2,16 @@ import { performance } from 'node:perf_hooks';
 import type { Server } from 'node:http';
 import { OAuth2Client } from 'google-auth-library';
 import express from 'express';
-import type { ErrorRequestHandler, Request, Response } from 'express';
+import type { ErrorRequestHandler, NextFunction, Request, Response } from 'express';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { filterByLevel, serviceApproved } from '../access.js';
+import { filterByLevel, levelCovers, serviceApproved } from '../access.js';
 import type { Config } from '../config.js';
 import { hashToken } from '../crypto/tokens.js';
 import { SealError } from '../crypto/seal.js';
-import { approveCopy, describeError, isReauth, reauthCopy } from '../google/errors.js';
+import { approveCopy, describeError, isReauth, levelCopy, reauthCopy } from '../google/errors.js';
 import type { GoogleAccess } from '../google/oauth.js';
-import type { Store } from '../store/store.js';
+import type { Person, Store, TokenRow } from '../store/store.js';
 import type { ToolFactory } from '../tools.js';
 import { createServer } from './server.js';
 
@@ -23,7 +23,7 @@ export type McpDeps = {
   log: (line: string) => void;
 };
 
-const BODY_LIMIT = '1mb';
+const BODY_LIMIT = '8mb';
 
 const rpcError = (code: number, message: string) => ({
   jsonrpc: '2.0',
@@ -45,6 +45,16 @@ function bearerToken(header: string | undefined): string | undefined {
   return /^Bearer\s+(.+)$/i.exec(header?.trim() ?? '')?.[1];
 }
 
+/** Whether the body is a single JSON-RPC `tools/call` message. */
+export function isToolCall(body: unknown): boolean {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    !Array.isArray(body) &&
+    (body as { method?: unknown }).method === 'tools/call'
+  );
+}
+
 /** The tool a JSON-RPC body calls, `list` for tools/list, or `other`. Never its arguments. */
 function toolLabel(body: unknown): string {
   const message = (Array.isArray(body) ? body[0] : body) as
@@ -60,15 +70,22 @@ export function mcpRouter(deps: McpDeps): express.Router {
   const { store, google, config, log } = deps;
   const router = express.Router();
 
-  const handle = async (req: Request, res: Response): Promise<void> => {
-    const started = performance.now();
+  // Runs before the body is parsed, so an unauthenticated caller can't make us read 8 MB.
+  const authenticate = (req: Request, res: Response, next: NextFunction): void => {
     const raw = bearerToken(req.headers.authorization);
     const found = raw === undefined ? undefined : store.findActiveToken(hashToken(raw));
     if (!found) {
       res.status(401).json({ error: 'unauthorized' });
       return;
     }
-    const { token, person } = found;
+    res.locals['found'] = found;
+    res.locals['started'] = performance.now();
+    next();
+  };
+
+  const handle = async (req: Request, res: Response): Promise<void> => {
+    const started = res.locals['started'] as number;
+    const { token, person } = res.locals['found'] as { token: TokenRow; person: Person };
     store.touch(token.id);
 
     const label = toolLabel(req.body);
@@ -96,20 +113,16 @@ export function mcpRouter(deps: McpDeps): express.Router {
         sealBroken = true;
         auth = new OAuth2Client();
       }
-      const tools = filterByLevel(
-        deps.buildTools({
-          person,
-          token,
-          auth,
-          publicUrl: config.publicUrl,
-        }),
-        token.level,
-      );
+      const built = deps.buildTools({ person, token, auth, publicUrl: config.publicUrl });
+      // A call gets every tool so one above the token's level is refused with the level
+      // copy rather than "unknown tool"; anything else (tools/list) sees only what it may use.
+      const tools = isToolCall(req.body) ? built : filterByLevel(built, token.level);
       const server = (live.server = createServer(
         tools,
         (tool) => {
           let message: string | undefined;
-          if (tool.service !== 'account') {
+          if (!levelCovers(token.level, tool.level)) message = levelCopy(token.level, tool.level);
+          else if (tool.service !== 'account') {
             if (sealBroken) message = reauthCopy(config.publicUrl);
             else if (!serviceApproved(person.scopes, tool.service, tool.level)) {
               message = approveCopy(config.publicUrl);
@@ -139,7 +152,7 @@ export function mcpRouter(deps: McpDeps): express.Router {
     }
   };
 
-  router.post('/mcp', express.json({ limit: BODY_LIMIT }), (req, res) => {
+  router.post('/mcp', authenticate, express.json({ limit: BODY_LIMIT }), (req, res) => {
     void handle(req, res);
   });
 

@@ -1,3 +1,4 @@
+import type { Level } from '../access.js';
 import { SealError } from '../crypto/seal.js';
 
 export class ReauthRequired extends Error {
@@ -27,6 +28,8 @@ export class InvalidInput extends Error {
 
 type Shape = {
   status?: number;
+  /** The request's HTTP method, upper-cased; the redactor keeps it. */
+  method?: string;
   oauthError?: string;
   reasons: string[];
 };
@@ -40,6 +43,8 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 /** Pulls only the status and Google's short machine-readable codes out of an error. */
 function shapeOf(error: unknown): Shape {
   const shape: Shape = { reasons: [] };
+  const method = asRecord(asRecord(error)?.['config'])?.['method'];
+  if (typeof method === 'string') shape.method = method.toUpperCase();
   const response = asRecord(asRecord(error)?.['response']);
   if (typeof response?.['status'] === 'number') shape.status = response['status'];
   const body = asRecord(response?.['data']);
@@ -78,14 +83,26 @@ function isMisconfigured(oauthError: string | undefined): boolean {
   return oauthError === 'invalid_client' || oauthError === 'unauthorized_client';
 }
 
-/** The copy for a Google scope the person has not approved yet. */
+/** The copy for a grant that is gone or can't be unsealed. */
 export function reauthCopy(publicUrl: URL): string {
   return `Your Google access was revoked or expired. Sign in again at ${publicUrl.href.replace(/\/$/, '')}.`;
 }
 
+/** The copy for a Google scope the person has not approved yet. */
 export function approveCopy(publicUrl: URL): string {
   return `Approve the new permissions at ${publicUrl.href.replace(/\/$/, '')}.`;
 }
+
+/** The copy for a call above the token's level. */
+export function levelCopy(have: Level, need: Level): string {
+  return `This token's level (${have}) can't do this; it needs ${need}.`;
+}
+
+const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
+
+/** A write is never retried, so a 5xx or a lost response leaves its outcome unknown. */
+const WRITE_UNCLEAR =
+  "Google didn't answer clearly; this change may or may not have gone through. Check before trying again.";
 
 /**
  * User-facing text for a Google failure. Built only from the status and Google's
@@ -97,7 +114,7 @@ export function describeError(error: unknown, publicUrl: URL): string {
   if (error instanceof ReauthRequired || error instanceof SealError) return reauth;
   if (error instanceof ScopeMissing) return approve;
   if (error instanceof InvalidInput) return error.message;
-  const { status, oauthError, reasons } = shapeOf(error);
+  const { status, oauthError, reasons, method } = shapeOf(error);
   if (isMisconfigured(oauthError)) {
     return 'Google sign-in is misconfigured on the server; tell the owner.';
   }
@@ -110,6 +127,8 @@ export function describeError(error: unknown, publicUrl: URL): string {
     return approve;
   }
   if (status === 404) return 'Not found.';
+  const write = method !== undefined && !SAFE_METHODS.includes(method);
+  if (write && (status === undefined || status >= 500)) return WRITE_UNCLEAR;
   if (status === 429 || (status !== undefined && status >= 500)) {
     return 'Google is rate-limiting or unavailable; try again shortly.';
   }

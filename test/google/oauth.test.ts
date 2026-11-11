@@ -152,6 +152,25 @@ describe('clientFor', () => {
     expect(res.data).toEqual({ ok: true });
     expect(calls).toBe(2);
   });
+
+  it('a POST that gets 503 is sent exactly once', async () => {
+    mock.token = [okToken()];
+    let calls = 0;
+    googleServer.use(
+      http.post('https://www.googleapis.com/probe', () => {
+        calls += 1;
+        return HttpResponse.json({}, { status: 503 });
+      }),
+    );
+    const error = await access()
+      .clientFor(person())
+      .request({ url: 'https://www.googleapis.com/probe', method: 'POST', data: { a: 1 } })
+      .catch((e: unknown) => e);
+    expect(calls).toBe(1);
+    expect(describeError(error, new URL('https://google-mcp.example.com'))).toBe(
+      "Google didn't answer clearly; this change may or may not have gone through. Check before trying again.",
+    );
+  });
 });
 
 describe('errors from a real refresh', () => {

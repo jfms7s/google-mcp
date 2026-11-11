@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { SealError } from '../../src/crypto/seal.js';
-import { describeError, isReauth, ReauthRequired, ScopeMissing } from '../../src/google/errors.js';
+import {
+  describeError,
+  isReauth,
+  levelCopy,
+  ReauthRequired,
+  ScopeMissing,
+} from '../../src/google/errors.js';
 
 const url = new URL('https://google-mcp.example.com');
 const REAUTH =
@@ -66,6 +72,44 @@ describe('describeError', () => {
       'Google error 403.',
     );
     expect(describeError(gaxios(400, {}), url)).toBe('Google error 400.');
+  });
+
+  describe('writes', () => {
+    const WRITE =
+      "Google didn't answer clearly; this change may or may not have gone through. Check before trying again.";
+    const BUSY = 'Google is rate-limiting or unavailable; try again shortly.';
+    const sent = (method: string, status?: number) =>
+      Object.assign(new Error('Request failed'), {
+        ...(status === undefined ? {} : { response: { status, data: {} } }),
+        config: { url: 'https://www.googleapis.com/gmail', method },
+      });
+
+    it('POST 503 -> write copy', () => {
+      expect(describeError(sent('POST', 503), url)).toBe(WRITE);
+    });
+
+    it('POST with no response -> write copy', () => {
+      expect(describeError(sent('POST'), url)).toBe(WRITE);
+      expect(describeError(sent('patch'), url)).toBe(WRITE);
+    });
+
+    it('GET 503 -> rate-limit copy', () => {
+      expect(describeError(sent('GET', 503), url)).toBe(BUSY);
+    });
+
+    it('POST 429 -> rate-limit copy', () => {
+      expect(describeError(sent('POST', 429), url)).toBe(BUSY);
+    });
+
+    it('GET with no response stays a plain Google error', () => {
+      expect(describeError(sent('GET'), url)).toBe('Google error.');
+    });
+  });
+
+  it('levelCopy names both levels', () => {
+    expect(levelCopy('read', 'modify')).toBe(
+      "This token's level (read) can't do this; it needs modify.",
+    );
   });
 
   it('never leaks the URL, headers, body or query text', () => {

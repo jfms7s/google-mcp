@@ -11,6 +11,7 @@ import { newPersonalToken } from '../../src/crypto/tokens.js';
 import { GoogleAccess } from '../../src/google/oauth.js';
 import { defineTool } from '../../src/mcp/types.js';
 import { openStore, type Level, type Person, type Store } from '../../src/store/store.js';
+import { isToolCall } from '../../src/mcp/transport.js';
 import { accountTools, type ToolFactory } from '../../src/tools.js';
 
 const PUBLIC = new URL('https://mcp.example.com/');
@@ -24,6 +25,8 @@ const config: Config = {
   dbPath: ':memory:',
 };
 
+/** Names of the demo tools whose handlers ran, in order. */
+let called: string[] = [];
 const gmailTool = defineTool({
   name: 'gmail_demo',
   description: 'demo',
@@ -32,7 +35,10 @@ const gmailTool = defineTool({
   service: 'gmail',
   level: 'read',
   untrusted: false,
-  handler: async () => ({ ok: true }),
+  handler: async () => {
+    called.push('gmail_demo');
+    return { ok: true };
+  },
 });
 const modifyTool = defineTool({
   name: 'gmail_modify_demo',
@@ -42,7 +48,10 @@ const modifyTool = defineTool({
   service: 'gmail',
   level: 'modify',
   untrusted: false,
-  handler: async () => ({ ok: true }),
+  handler: async () => {
+    called.push('gmail_modify_demo');
+    return { ok: true };
+  },
 });
 const factory: ToolFactory = (ctx) => [...accountTools(ctx), gmailTool, modifyTool];
 
@@ -100,6 +109,7 @@ const post = (headers: Record<string, string> = {}) =>
 beforeEach(async () => {
   store = openStore(':memory:');
   logs = [];
+  called = [];
   const app = createApp({ store, google, config, buildTools: factory, log: (l) => logs.push(l) });
   const handle = await startHttp(app, 0);
   base = `http://127.0.0.1:${handle.port}`;
@@ -182,15 +192,93 @@ describe('/mcp', () => {
     expect((await fetch(`${base}/mcp`)).status).toBe(405);
   });
 
-  it('oversized body -> JSON-RPC 413', async () => {
-    const { token } = addPerson(ALL);
-    const r = await fetch(`${base}/mcp`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify({ pad: 'x'.repeat(1_100_000) }),
+  describe('body size', () => {
+    const MB = 1024 * 1024;
+    const call = (bytes: number, headers: Record<string, string> = {}) =>
+      fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...headers,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'gmail_demo', arguments: { pad: 'x'.repeat(bytes) } },
+        }),
+      });
+
+    it('9 MB body without a bearer -> 401, not 413', async () => {
+      const r = await call(9 * MB);
+      expect(r.status).toBe(401);
+      expect(await r.json()).toEqual({ error: 'unauthorized' });
     });
-    expect(r.status).toBe(413);
-    expect(((await r.json()) as { error: { code: number } }).error.code).toBe(-32000);
+
+    it('9 MB body with a bearer -> JSON-RPC 413', async () => {
+      const { token } = addPerson(ALL);
+      const r = await call(9 * MB, { authorization: `Bearer ${token}` });
+      expect(r.status).toBe(413);
+      expect(((await r.json()) as { error: { code: number } }).error.code).toBe(-32000);
+      expect(called).toEqual([]);
+    });
+
+    it('6 MB body with a bearer reaches the tool', async () => {
+      const { token } = addPerson(ALL);
+      const r = await call(6 * MB, { authorization: `Bearer ${token}` });
+      expect(r.status).toBe(200);
+      await r.text();
+      expect(called).toEqual(['gmail_demo']);
+    });
+  });
+
+  describe('token level', () => {
+    const LEVEL = "This token's level (read) can't do this; it needs modify.";
+
+    it('read token calling gmail_modify_demo gets the level copy and the handler is not called', async () => {
+      const { token } = addPerson([...ALL, SCOPE.gmailModify]);
+      const c = await client(token);
+      const r = await c.callTool({ name: 'gmail_modify_demo', arguments: {} });
+      expect(r.isError).toBe(true);
+      expect(text(r)).toBe(LEVEL);
+      expect(called).toEqual([]);
+      await c.close();
+      expect(logs.some((l) => /tool=gmail_modify_demo outcome=error /.test(l))).toBe(true);
+    });
+
+    it('modify token on a phase 1 grant gets the approve copy for gmail_modify_demo and gmail_demo still works', async () => {
+      const { token } = addPerson(ALL, 'modify');
+      const c = await client(token);
+      const names = (await c.listTools()).tools.map((t) => t.name);
+      expect(names).toContain('gmail_modify_demo');
+      const r = await c.callTool({ name: 'gmail_modify_demo', arguments: {} });
+      expect(r.isError).toBe(true);
+      expect(text(r)).toBe('Approve the new permissions at https://mcp.example.com.');
+      const ok = await c.callTool({ name: 'gmail_demo', arguments: {} });
+      expect(ok.isError).toBeFalsy();
+      expect(called).toEqual(['gmail_demo']);
+      await c.close();
+    });
+
+    it('modify token with gmail.modify approved runs gmail_modify_demo', async () => {
+      const { token } = addPerson([...ALL, SCOPE.gmailModify], 'modify');
+      const c = await client(token);
+      const r = await c.callTool({ name: 'gmail_modify_demo', arguments: {} });
+      expect(r.isError).toBeFalsy();
+      expect(called).toEqual(['gmail_modify_demo']);
+      await c.close();
+    });
+  });
+
+  describe('isToolCall', () => {
+    it('is true only for a single tools/call message', () => {
+      expect(isToolCall({ jsonrpc: '2.0', id: 1, method: 'tools/call' })).toBe(true);
+      expect(isToolCall({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).toBe(false);
+      expect(isToolCall([{ jsonrpc: '2.0', id: 1, method: 'tools/call' }])).toBe(false);
+      expect(isToolCall(null)).toBe(false);
+      expect(isToolCall('tools/call')).toBe(false);
+    });
   });
 
   it('/healthz -> 200 ok without auth', async () => {
@@ -265,6 +353,17 @@ describe('/mcp', () => {
       expect(text(r)).toBe(
         'Your Google access was revoked or expired. Sign in again at https://mcp.example.com.',
       );
+      await c.close();
+      google.clientFor.mockImplementation(() => ({}) as OAuth2Client);
+    });
+
+    it('level refusal wins over a broken seal', async () => {
+      google.clientFor.mockImplementation((p: Person) => real.clientFor(p));
+      const { token } = addPerson(ALL, 'read', 'sub-1', seal('1//rt', 'person:sub-1', gone));
+      const c = await client(token);
+      const r = await c.callTool({ name: 'gmail_modify_demo', arguments: {} });
+      expect(r.isError).toBe(true);
+      expect(text(r)).toBe("This token's level (read) can't do this; it needs modify.");
       await c.close();
       google.clientFor.mockImplementation(() => ({}) as OAuth2Client);
     });
