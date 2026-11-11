@@ -96,6 +96,8 @@ Each person's grant is tied to one OAuth client that you create once.
 2. **Enable four APIs** (APIs & Services, Library): the **Gmail API**, the **Google Calendar API**, the **Google Drive API** and the **Google Sheets API**. Drive reads Google Sheets through the Sheets API, so it is needed.
 3. **Set up the OAuth consent screen** (APIs & Services, OAuth consent screen):
    - User type **External**.
+   - App name: anything **without the word "Google"**; Google rejects names that contain it.
+   - Branding: home page `https://<host>/`, privacy policy `https://<host>/privacy` (the server serves it), and the authorised domain that `<host>` belongs to. Google won't let you publish until these are set.
    - Add exactly these scopes: `openid`, `email`, `https://www.googleapis.com/auth/gmail.readonly`, `https://www.googleapis.com/auth/calendar.readonly` and `https://www.googleapis.com/auth/drive.readonly`.
    - Set the publishing status to **In production**, and leave the app unverified. (In "Testing", Google expires refresh tokens after 7 days, so people would have to sign in every week.)
 4. **Create credentials** (APIs & Services, Credentials, Create credentials, OAuth client ID): application type **Web application**, with the authorised redirect URI `https://<host>/auth/callback`, where `<host>` is the host of `GOOGLE_MCP_PUBLIC_URL`. Copy the client id and secret into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.

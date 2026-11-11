@@ -352,6 +352,22 @@ describe('tokens', () => {
   });
 });
 
+describe('privacy', () => {
+  it('serves the privacy page signed out, with no cookies set', async () => {
+    const { res, text } = await new Browser().req('/privacy');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/text\/html/);
+    expect(res.headers.getSetCookie()).toEqual([]);
+    expect(text).toContain('Privacy');
+    expect(text).toContain('Limited Use');
+    expect(text).toContain('Disconnect Google');
+  });
+
+  it('the signed-out home page links to it', async () => {
+    expect((await new Browser().req('/')).text).toContain('href="/privacy"');
+  });
+});
+
 describe('account', () => {
   it('logout clears the session', async () => {
     const b = new Browser();

@@ -44,7 +44,57 @@ export const signedOutPage = (): Html =>
   layout(
     'Google MCP',
     html`<p>Sign in once, then create personal tokens for your MCP clients.</p>
-      <p><a class="button" href="/auth/google">Sign in with Google</a></p>`,
+      <p><a class="button" href="/auth/google">Sign in with Google</a></p>
+      <p class="muted"><a href="/privacy">Privacy</a></p>`,
+  );
+
+export const privacyPage = (): Html =>
+  layout(
+    'Privacy',
+    html`<p>
+        This server lets people the owner has invited use their own Gmail, Google Calendar and
+        Google Drive from their MCP clients. It is run privately and is not open to the public.
+      </p>
+      <h2>What is stored</h2>
+      <ul>
+        <li>Your Google account id and email address, and the permissions you approved.</li>
+        <li>
+          The Google refresh token, encrypted. It lets the server act for you without you signing in
+          each time.
+        </li>
+        <li>
+          Your personal tokens: only a hash of each token, its name, its level, and when it was
+          created, last used and revoked.
+        </li>
+        <li>When you were last seen, and the owner's list of invited email addresses.</li>
+      </ul>
+      <h2>What is not stored</h2>
+      <p>
+        Mail, events and files are read from Google when one of your clients asks, passed to that
+        client, and not kept. Logs hold person ids, tool names, counts and timings, never content,
+        search queries or tokens.
+      </p>
+      <h2>Where your data goes</h2>
+      <p>
+        Google data goes only to the MCP clients you give a token to. Those clients, and any AI
+        service behind them, are your choice and have their own policies. Nothing is sold, shared
+        with anyone else, or used for advertising or to train models.
+      </p>
+      <p>
+        Use of information received from Google APIs adheres to the
+        <a href="https://developers.google.com/terms/api-services-user-data-policy"
+          >Google API Services User Data Policy</a
+        >, including the Limited Use requirements.
+      </p>
+      <h2>Removing your data</h2>
+      <p>
+        Sign in and choose <strong>Disconnect Google</strong>. That revokes the server's access at
+        Google and deletes everything stored about you, including your tokens. You can also remove
+        access from your
+        <a href="https://myaccount.google.com/permissions">Google account settings</a>, or ask the
+        owner who invited you.
+      </p>
+      <p><a href="/">Back</a></p>`,
   );
 
 export const messagePage = (title: string, message: string): Html =>

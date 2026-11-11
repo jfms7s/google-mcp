@@ -14,6 +14,7 @@ import {
   homePage,
   messagePage,
   newTokenPage,
+  privacyPage,
   signedOutPage,
 } from './pages.js';
 import {
@@ -147,6 +148,8 @@ export function webRouter(deps: WebDeps): express.Router {
       }),
     );
   });
+
+  router.get('/privacy', (_req, res) => page(res, 200, privacyPage()));
 
   router.get('/auth/google', (_req, res) => {
     const state = randomBytes(32).toString('base64url');
