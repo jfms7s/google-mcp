@@ -250,6 +250,69 @@ describe('drive_read_file', () => {
     expect(bad.isError).toBe(true);
   });
 
+  it('refuses a sheet over the cell cap before fetching values', async () => {
+    let valuesFetched = false;
+    server.use(
+      http.get(`${API}/files/s1`, () =>
+        HttpResponse.json(file({ id: 's1', mimeType: 'application/vnd.google-apps.spreadsheet' })),
+      ),
+      http.get(`${SHEETS}/s1`, () =>
+        HttpResponse.json({
+          sheets: [
+            { properties: { title: 'Big', gridProperties: { rowCount: 10000, columnCount: 26 } } },
+          ],
+        }),
+      ),
+      http.get(`${SHEETS}/s1/values/:range`, () => {
+        valuesFetched = true;
+        return HttpResponse.json({ values: [] });
+      }),
+    );
+    const { text, isError } = await call('drive_read_file', { file_id: 's1' });
+    expect(isError).toBe(true);
+    expect(text).toBe('Sheet is too large to read (over 200 000 cells).');
+    expect(valuesFetched).toBe(false);
+  });
+
+  it('reports a PDF it cannot parse, and a PDF with no text', async () => {
+    let body: Uint8Array = new TextEncoder().encode('not a pdf');
+    server.use(
+      http.get(`${API}/files/p1`, ({ request }) =>
+        new URL(request.url).searchParams.get('alt') === 'media'
+          ? new HttpResponse(body)
+          : HttpResponse.json(file({ id: 'p1', mimeType: 'application/pdf', size: '700' })),
+      ),
+    );
+    const bad = await call('drive_read_file', { file_id: 'p1' });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toBe("Couldn't extract text from this PDF.");
+
+    body = new Uint8Array(fixture('hello.pdf'));
+    const blank = Buffer.from(body)
+      .toString('latin1')
+      .replace('(Hello Drive PDF)', '(               )');
+    body = new Uint8Array(Buffer.from(blank, 'latin1'));
+    const { data } = await call('drive_read_file', { file_id: 'p1' });
+    expect(data.content_readable).toBe(false);
+    expect(data.note).toMatch(/no text layer/);
+  });
+
+  it('does not fall back to plain text on a 5xx export failure', async () => {
+    const mimes: (string | null)[] = [];
+    server.use(
+      http.get(`${API}/files/d1`, () =>
+        HttpResponse.json(file({ id: 'd1', mimeType: 'application/vnd.google-apps.document' })),
+      ),
+      http.get(`${API}/files/d1/export`, ({ request }) => {
+        mimes.push(new URL(request.url).searchParams.get('mimeType'));
+        return HttpResponse.json({ error: { code: 500 } }, { status: 500 });
+      }),
+    );
+    const { isError } = await call('drive_read_file', { file_id: 'd1' });
+    expect(isError).toBe(true);
+    expect(mimes).not.toContain('text/plain');
+  });
+
   it('extracts text from a PDF', async () => {
     server.use(
       http.get(`${API}/files/p1`, ({ request }) =>
@@ -353,8 +416,13 @@ describe('missing drive scope', () => {
       tool.service !== 'account' && !serviceApproved(scopes, tool.service, tool.level)
         ? approveCopy(publicUrl)
         : undefined;
-    const { text, isError } = await call('drive_search', { text: 'plan' }, blocked);
-    server.events.removeAllListeners();
+    let result: Awaited<ReturnType<typeof call>>;
+    try {
+      result = await call('drive_search', { text: 'plan' }, blocked);
+    } finally {
+      server.events.removeAllListeners();
+    }
+    const { text, isError } = result;
     expect(isError).toBe(true);
     expect(text).toBe(approveCopy(publicUrl));
     expect(seen).toEqual([]);

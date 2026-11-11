@@ -15,6 +15,7 @@ const CHARS_MAX = 200_000;
 const MB = 1024 * 1024;
 const TEXT_LIMIT_MB = 10;
 const PDF_LIMIT_MB = 20;
+const SHEET_CELLS_MAX = 200_000;
 
 const FOLDER = 'application/vnd.google-apps.folder';
 const SHORTCUT = 'application/vnd.google-apps.shortcut';
@@ -37,8 +38,9 @@ const clamp = (value: number | undefined, fallback: number, max: number): number
 const escapeLiteral = (value: string): string => value.replace(/[\\']/g, (c) => `\\${c}`);
 
 /**
- * The Drive `q` for a search. `q` goes in parentheses so an `or` inside it cannot
- * swallow the trash filter that is always appended.
+ * The Drive `q` for a search. `q` goes in parentheses so a top-level `or` in it cannot
+ * escape the trash filter that is always appended. (The caller owns the Drive, so this
+ * is about correct precedence, not about defending against the caller.)
  */
 export function driveQuery({
   text,
@@ -117,7 +119,18 @@ const csvCell = (value: unknown): string => {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-const toCsv = (rows: unknown[][]): string => rows.map((r) => r.map(csvCell).join(',')).join('\n');
+/** CSV text for the rows, giving up once it would pass the text download cap. */
+function toCsv(rows: unknown[][]): string {
+  const lines: string[] = [];
+  let bytes = 0;
+  for (const row of rows) {
+    const line = row.map(csvCell).join(',');
+    bytes += Buffer.byteLength(line) + 1;
+    if (bytes > TEXT_LIMIT_MB * MB) throw overLimit(TEXT_LIMIT_MB);
+    lines.push(line);
+  }
+  return lines.join('\n');
+}
 
 export const driveTools: ToolFactory = (ctx): ToolDefinition[] => {
   // The @googleapis packages bundle their own google-auth-library copies, so the types
@@ -187,7 +200,7 @@ export const driveTools: ToolFactory = (ctx): ToolDefinition[] => {
   async function readSheet(fileId: string, title: string | undefined) {
     const { data } = await sheetsApi.spreadsheets.get({
       spreadsheetId: fileId,
-      fields: 'sheets.properties.title',
+      fields: 'sheets.properties(title,gridProperties(rowCount,columnCount))',
     });
     const titles = (data.sheets ?? []).map((s) => s.properties?.title ?? '');
     const chosen = title ?? titles[0];
@@ -196,6 +209,11 @@ export const driveTools: ToolFactory = (ctx): ToolDefinition[] => {
         'No sheet with that title. Call again without sheet to see the titles.',
       );
     }
+    const grid = (data.sheets ?? []).find((s) => s.properties?.title === chosen)?.properties
+      ?.gridProperties;
+    if ((grid?.rowCount ?? 0) * (grid?.columnCount ?? 0) > SHEET_CELLS_MAX) {
+      throw new InvalidInput('Sheet is too large to read (over 200 000 cells).');
+    }
     const values = await sheetsApi.spreadsheets.values.get({
       spreadsheetId: fileId,
       range: `'${chosen.replace(/'/g, "''")}'`,
@@ -203,11 +221,18 @@ export const driveTools: ToolFactory = (ctx): ToolDefinition[] => {
     return { text: toCsv((values.data.values ?? []) as unknown[][]), sheets: titles };
   }
 
+  /** A 4xx other than 404: Google refused this export format, so plain text may work. */
+  const isFormatRejection = (error: unknown): boolean => {
+    const status = (error as { response?: { status?: unknown } } | undefined)?.response?.status;
+    return typeof status === 'number' && status >= 400 && status < 500 && status !== 404;
+  };
+
   async function readDoc(fileId: string, mime: string): Promise<string> {
     try {
       return await exportAs(fileId, mime);
     } catch (error) {
-      if (error instanceof InvalidInput || isReauth(error)) throw error;
+      if (error instanceof InvalidInput || isReauth(error) || !isFormatRejection(error))
+        throw error;
       return exportAs(fileId, 'text/plain');
     }
   }
@@ -295,7 +320,18 @@ export const driveTools: ToolFactory = (ctx): ToolDefinition[] => {
         else if (kind === 'pdf') {
           const bytes = await download(id, PDF_LIMIT_MB, size);
           // pdf.js wants a plain Uint8Array, not a Buffer.
-          text = (await extractText(new Uint8Array(bytes), { mergePages: true })).text;
+          try {
+            text = (await extractText(new Uint8Array(bytes), { mergePages: true })).text;
+          } catch {
+            throw new InvalidInput("Couldn't extract text from this PDF.");
+          }
+          if (text.trim() === '') {
+            return {
+              ...head,
+              content_readable: false,
+              note: 'This PDF has no text layer (it may be scanned images).',
+            };
+          }
         } else {
           text = (await download(id, TEXT_LIMIT_MB, size)).toString('utf8');
         }
