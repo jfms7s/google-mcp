@@ -1,5 +1,6 @@
 import type { OAuth2Client } from 'google-auth-library';
 import { serviceApproved, type Service } from './access.js';
+import { calendarTools } from './google/calendar-tools.js';
 import { gmailTools } from './google/gmail-tools.js';
 import { defineTool, type ToolDefinition } from './mcp/types.js';
 import type { Person, TokenRow } from './store/store.js';
@@ -37,4 +38,8 @@ export const accountTools: ToolFactory = ({ person, token, publicUrl }) => [
   }),
 ];
 
-export const buildTools: ToolFactory = (ctx) => [...accountTools(ctx), ...gmailTools(ctx)];
+export const buildTools: ToolFactory = (ctx) => [
+  ...accountTools(ctx),
+  ...gmailTools(ctx),
+  ...calendarTools(ctx),
+];

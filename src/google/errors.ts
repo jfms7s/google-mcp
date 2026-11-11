@@ -12,6 +12,14 @@ export class ScopeMissing extends Error {
   }
 }
 
+/** A mistake in the caller's input; its message is written for the model and is safe to show. */
+export class InvalidInput extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidInput';
+  }
+}
+
 type Shape = {
   status?: number;
   oauthError?: string;
@@ -74,6 +82,7 @@ export function describeError(error: unknown, publicUrl: URL): string {
   const approve = approveCopy(publicUrl);
   if (error instanceof ReauthRequired) return reauth;
   if (error instanceof ScopeMissing) return approve;
+  if (error instanceof InvalidInput) return error.message;
   const { status, oauthError, reasons } = shapeOf(error);
   if (oauthError === 'invalid_grant' || status === 401) return reauth;
   if (
