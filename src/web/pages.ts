@@ -1,4 +1,4 @@
-import { LEVELS, maxCreatableLevel, serviceApproved, type Service } from '../access.js';
+import { approvals, LEVELS, maxCreatableLevel, type Service } from '../access.js';
 import type { AllowedEntry, Person, TokenRow } from '../store/store.js';
 import { html, type Html } from './html.js';
 
@@ -11,6 +11,11 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.3rem .5
 button,.button{font:inherit;padding:.3rem .8rem;cursor:pointer}code{word-break:break-all;background:#f1f1f4;padding:.2rem .4rem}
 form.inline{display:inline}.muted{color:#666}.error{color:#a00}
 `;
+
+const NEW_PERMISSIONS =
+  'This server can now draft, send and label mail, change events and change Drive files. Approve the new permissions to create modify tokens.';
+const LEVEL_HELP =
+  'read: only reads. modify: also drafts, sends, labels, changes events and files. Sending mail and inviting people always asks the client to confirm first.';
 
 const SERVICES: { service: Service; label: string }[] = [
   { service: 'gmail', label: 'Gmail' },
@@ -70,9 +75,9 @@ export const privacyPage = (): Html =>
       </ul>
       <h2>What is not stored</h2>
       <p>
-        Mail, events and files are read from Google when one of your clients asks, passed to that
-        client, and not kept. Logs hold person ids, tool names, counts and timings, never content,
-        search queries or tokens.
+        Mail, events and files are read or changed at Google only when one of your clients asks,
+        passed to that client, and not kept. Logs hold person ids, tool names, counts and timings,
+        never content, search queries or tokens.
       </p>
       <h2>Where your data goes</h2>
       <p>
@@ -114,20 +119,29 @@ export function homePage(opts: {
   const { person, tokens, csrf, isOwner, error } = opts;
   const max = maxCreatableLevel(person.scopes);
   const maxIndex = max === undefined ? -1 : LEVELS.indexOf(max);
-  const services = SERVICES.map(({ service, label }) => ({
-    label,
-    ok: serviceApproved(person.scopes, service, 'read'),
-  }));
-  const missing = services.some((s) => !s.ok);
+  const granted = approvals(person.scopes);
+  const services = SERVICES.map(({ service, label }) => ({ label, ...granted[service] }));
+  const missingRead = services.some((s) => !s.read);
+  const missingModify = services.some((s) => !s.modify);
   return layout(
     'Google MCP',
     html`<p>Signed in as <strong>${person.email}</strong>.</p>
       ${error ? html`<p class="error">${error}</p>` : ''}
       <h2>Google access</h2>
       <ul>
-        ${services.map((s) => html`<li>${s.label}: ${s.ok ? '✓' : 'not approved'}</li>`)}
+        ${services.map(
+          (s) =>
+            html`<li>
+              ${s.label}: ${s.read ? html`read ✓, modify ${s.modify ? '✓' : '✗'}` : 'not approved'}
+            </li>`,
+        )}
       </ul>
-      ${missing ? html`<p><a href="/auth/google">Re-approve</a></p>` : ''}
+      ${missingModify ? html`<p>${NEW_PERMISSIONS}</p>` : ''}
+      ${
+        missingRead || missingModify
+          ? html`<p><a href="/auth/google">Approve the new permissions</a></p>`
+          : ''
+      }
       <h2>Tokens</h2>
       ${
         tokens.length === 0
@@ -180,6 +194,7 @@ export function homePage(opts: {
             </select></label
           >
         </p>
+        <p class="muted">${LEVEL_HELP}</p>
         <p><button>Create token</button></p>
       </form>
       <h2>Account</h2>

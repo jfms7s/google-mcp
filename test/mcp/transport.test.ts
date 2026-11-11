@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SERVICE_SCOPES } from '../../src/access.js';
+import { SCOPE } from '../../src/access.js';
 import { createApp, startHttp } from '../../src/app.js';
 import type { Config } from '../../src/config.js';
 import { seal } from '../../src/crypto/seal.js';
@@ -111,7 +111,7 @@ afterEach(async () => {
   store.close();
 });
 
-const ALL = [SERVICE_SCOPES.gmail.read!, SERVICE_SCOPES.calendar.read!, SERVICE_SCOPES.drive.read!];
+const ALL = [SCOPE.gmailReadonly, SCOPE.calendarReadonly, SCOPE.driveReadonly];
 
 describe('/mcp', () => {
   it('no bearer -> 401', async () => {
@@ -151,15 +151,19 @@ describe('/mcp', () => {
     await c.close();
   });
 
-  it('whoami reports level and approvals', async () => {
-    const { token } = addPerson([SERVICE_SCOPES.gmail.read!, 'email']);
+  it('whoami reports read and modify per service', async () => {
+    const { token } = addPerson([SCOPE.gmailReadonly, 'email']);
     const c = await client(token);
     const r = await c.callTool({ name: 'google_whoami', arguments: {} });
     expect(JSON.parse(text(r))).toEqual({
       email: 'sub-1@example.com',
       token_name: 'laptop',
       token_level: 'read',
-      approved: { gmail: true, calendar: false, drive: false },
+      approved: {
+        gmail: { read: true, modify: false },
+        calendar: { read: false, modify: false },
+        drive: { read: false, modify: false },
+      },
       manage_url: 'https://mcp.example.com',
     });
     await c.close();

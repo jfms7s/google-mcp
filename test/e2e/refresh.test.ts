@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { http, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { SERVICE_SCOPES } from '../../src/access.js';
+import { SCOPE } from '../../src/access.js';
 import { seal } from '../../src/crypto/seal.js';
 import { describeError } from '../../src/google/errors.js';
 import { GoogleAccess } from '../../src/google/oauth.js';
@@ -25,7 +25,7 @@ const person: Person = {
   googleSub: 'sub1',
   email: 'a@example.com',
   sealedRefreshToken: seal('1//refresh', 'person:sub1', keys),
-  scopes: [SERVICE_SCOPES.gmail.read!],
+  scopes: [SCOPE.gmailReadonly],
   createdAt: new Date(),
   lastSeenAt: null,
 } as Person;

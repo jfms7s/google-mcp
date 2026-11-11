@@ -3,7 +3,6 @@ import { OAuth2Client } from 'google-auth-library';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { REQUESTED_SCOPES } from '../../src/access.js';
 import { describeError } from '../../src/google/errors.js';
 import { gmailTools } from '../../src/google/gmail-tools.js';
 import { GOOGLE_RETRY, redactGoogleError } from '../../src/google/oauth.js';
@@ -397,10 +396,4 @@ describe('gmail_read_attachment', () => {
     });
     expect(text).toBe('Not found.');
   });
-});
-
-it('requests only read scopes', () => {
-  expect(REQUESTED_SCOPES.filter((s) => s.includes('gmail'))).toEqual([
-    'https://www.googleapis.com/auth/gmail.readonly',
-  ]);
 });

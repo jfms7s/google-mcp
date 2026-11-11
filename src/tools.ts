@@ -1,5 +1,5 @@
 import type { OAuth2Client } from 'google-auth-library';
-import { serviceApproved, type Service } from './access.js';
+import { approvals } from './access.js';
 import { calendarTools } from './google/calendar-tools.js';
 import { driveTools } from './google/drive-tools.js';
 import { gmailTools } from './google/gmail-tools.js';
@@ -15,8 +15,6 @@ export type ToolContext = {
 
 export type ToolFactory = (ctx: ToolContext) => ToolDefinition[];
 
-const SERVICES: Service[] = ['gmail', 'calendar', 'drive'];
-
 export const accountTools: ToolFactory = ({ person, token, publicUrl }) => [
   defineTool({
     name: 'google_whoami',
@@ -31,9 +29,7 @@ export const accountTools: ToolFactory = ({ person, token, publicUrl }) => [
       email: person.email,
       token_name: token.name,
       token_level: token.level,
-      approved: Object.fromEntries(
-        SERVICES.map((s) => [s, serviceApproved(person.scopes, s, 'read')]),
-      ),
+      approved: approvals(person.scopes),
       manage_url: publicUrl.href.replace(/\/$/, ''),
     }),
   }),

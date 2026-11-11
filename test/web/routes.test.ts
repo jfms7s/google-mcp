@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { SERVICE_SCOPES } from '../../src/access.js';
+import { REQUESTED_SCOPES, SCOPE } from '../../src/access.js';
 import type { Keyring } from '../../src/config.js';
 import { hashToken } from '../../src/crypto/tokens.js';
 import { unseal } from '../../src/crypto/seal.js';
@@ -12,12 +12,13 @@ import { openStore, type Store } from '../../src/store/store.js';
 import { webRouter } from '../../src/web/routes.js';
 
 const OWNER = 'owner@example.com';
-const ALL_SCOPES = [
+const ALL_SCOPES = [...REQUESTED_SCOPES];
+const PHASE1_SCOPES = [
   'openid',
   'email',
-  SERVICE_SCOPES.gmail.read!,
-  SERVICE_SCOPES.calendar.read!,
-  SERVICE_SCOPES.drive.read!,
+  SCOPE.gmailReadonly,
+  SCOPE.calendarReadonly,
+  SCOPE.driveReadonly,
 ];
 
 const keys: Keyring = { active: 'k1', keys: new Map([['k1', randomBytes(32)]]) };
@@ -243,22 +244,66 @@ describe('sign-in', () => {
     expect(store.listTokens(person.id)).toHaveLength(0);
   });
 
-  it('partial grant shows Drive "not approved" and a Re-approve link', async () => {
+  it('partial grant shows Drive "not approved" and an approve link', async () => {
     google.exchange.mockResolvedValue(
-      exchanged({ scopes: ALL_SCOPES.filter((s) => s !== SERVICE_SCOPES.drive.read) }),
+      exchanged({
+        scopes: ALL_SCOPES.filter((s) => s !== SCOPE.driveReadonly && s !== SCOPE.drive),
+      }),
     );
     const b = new Browser();
     await b.signIn();
     const { text } = await b.req('/');
     expect(text).toContain('Drive: not approved');
-    expect(text).toContain('Gmail: ✓');
-    expect(text).toContain('href="/auth/google">Re-approve');
+    expect(text).toContain('Gmail: read ✓, modify ✓');
+    expect(text).toContain('href="/auth/google">Approve the new permissions');
   });
 
-  it('a full grant has no Re-approve link', async () => {
+  it('phase 1 grant shows "Approve the new permissions" linking /auth/google and keeps modify disabled', async () => {
+    google.exchange.mockResolvedValue(exchanged({ scopes: PHASE1_SCOPES }));
     const b = new Browser();
     await b.signIn();
-    expect((await b.req('/')).text).not.toContain('Re-approve');
+    const { text } = await b.req('/');
+    expect(text).toContain('Gmail: read ✓');
+    expect(text).toContain(
+      'This server can now draft, send and label mail, change events and change Drive files. Approve the new permissions to create modify tokens.',
+    );
+    expect(text).toContain('href="/auth/google">Approve the new permissions');
+    expect(text).not.toContain('Re-approve');
+    expect(text).toContain('<option value="modify" disabled>');
+    expect(text).toContain(
+      'read: only reads. modify: also drafts, sends, labels, changes events and files. Sending mail and inviting people always asks the client to confirm first.',
+    );
+  });
+
+  it('re-consent with all scopes enables modify, old read token still finds its person', async () => {
+    google.exchange.mockResolvedValue(exchanged({ scopes: PHASE1_SCOPES }));
+    const b = new Browser();
+    await b.signIn();
+    const token = /gmcp_[A-Za-z0-9_-]+/.exec((await b.createToken()).text)![0];
+    google.exchange.mockResolvedValue(exchanged({ refreshToken: 'refresh-2' }));
+    const again = new Browser();
+    await again.signIn();
+    expect((await again.req('/')).text).toContain('<option value="modify">');
+    const found = store.findActiveToken(hashToken(token));
+    expect(found).toBeDefined();
+    expect(found!.person.scopes).toEqual(ALL_SCOPES);
+  });
+
+  it('refuses POST /tokens level=modify on a phase 1 grant', async () => {
+    google.exchange.mockResolvedValue(exchanged({ scopes: PHASE1_SCOPES }));
+    const b = new Browser();
+    await b.signIn();
+    const { res, text } = await b.createToken('x', 'modify');
+    expect(res.status).toBe(400);
+    expect(text).toContain('That level is not available for your Google approvals.');
+  });
+
+  it('full grant has no approve link', async () => {
+    const b = new Browser();
+    await b.signIn();
+    const { text } = await b.req('/');
+    expect(text).not.toContain('Approve the new permissions');
+    expect(text).toContain('Drive: read ✓, modify ✓');
   });
 
   it('a session whose person is gone counts as signed out', async () => {
@@ -284,6 +329,7 @@ describe('tokens', () => {
   });
 
   it('refuses a level above the maximum', async () => {
+    google.exchange.mockResolvedValue(exchanged({ scopes: PHASE1_SCOPES }));
     const b = new Browser();
     await b.signIn();
     const { res } = await b.createToken('x', 'modify');
@@ -299,6 +345,7 @@ describe('tokens', () => {
   });
 
   it('the level select disables levels above the maximum', async () => {
+    google.exchange.mockResolvedValue(exchanged({ scopes: PHASE1_SCOPES }));
     const b = new Browser();
     await b.signIn();
     const { text } = await b.req('/');

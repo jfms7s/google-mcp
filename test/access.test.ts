@@ -5,7 +5,9 @@ import {
   LEVELS,
   maxCreatableLevel,
   REQUESTED_SCOPES,
+  SCOPE,
   serviceApproved,
+  approvals,
 } from '../src/access.js';
 import { defineTool } from '../src/mcp/types.js';
 
@@ -19,7 +21,56 @@ describe('access', () => {
       'https://www.googleapis.com/auth/gmail.readonly',
       'https://www.googleapis.com/auth/calendar.readonly',
       'https://www.googleapis.com/auth/drive.readonly',
+      'https://www.googleapis.com/auth/gmail.modify',
+      'https://www.googleapis.com/auth/gmail.compose',
+      'https://www.googleapis.com/auth/calendar.events',
+      'https://www.googleapis.com/auth/drive',
     ]);
+  });
+
+  it('gmail.modify alone approves gmail read and modify', () => {
+    const scopes = [SCOPE.gmailModify];
+    expect(serviceApproved(scopes, 'gmail', 'read')).toBe(true);
+    expect(serviceApproved(scopes, 'gmail', 'modify')).toBe(true);
+  });
+
+  it('drive alone approves drive read and modify', () => {
+    const scopes = [SCOPE.drive];
+    expect(serviceApproved(scopes, 'drive', 'read')).toBe(true);
+    expect(serviceApproved(scopes, 'drive', 'modify')).toBe(true);
+  });
+
+  it('calendar.events without calendar.readonly approves neither calendar level', () => {
+    const scopes = [SCOPE.calendarEvents];
+    expect(serviceApproved(scopes, 'calendar', 'read')).toBe(false);
+    expect(serviceApproved(scopes, 'calendar', 'modify')).toBe(false);
+  });
+
+  it('phase 1 grant: read approved, modify not, maxCreatableLevel read', () => {
+    const scopes = [
+      'openid',
+      'email',
+      SCOPE.gmailReadonly,
+      SCOPE.calendarReadonly,
+      SCOPE.driveReadonly,
+    ];
+    expect(approvals(scopes)).toEqual({
+      gmail: { read: true, modify: false },
+      calendar: { read: true, modify: false },
+      drive: { read: true, modify: false },
+    });
+    expect(maxCreatableLevel(scopes)).toBe('read');
+  });
+
+  it('full phase 2 grant: maxCreatableLevel modify, never delete', () => {
+    const scopes = [...REQUESTED_SCOPES];
+    expect(approvals(scopes)).toEqual({
+      gmail: { read: true, modify: true },
+      calendar: { read: true, modify: true },
+      drive: { read: true, modify: true },
+    });
+    expect(maxCreatableLevel(scopes)).toBe('modify');
+    expect(serviceApproved(scopes, 'gmail', 'delete')).toBe(false);
   });
 
   it('levelCovers matrix', () => {
