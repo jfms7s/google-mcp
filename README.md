@@ -86,7 +86,7 @@ Generate a new key with a new id and put it **first**, keeping the old one after
 GOOGLE_MCP_ENCRYPTION_KEYS=k2:<new base64>,k1:<old base64>
 ```
 
-New and refreshed grants are sealed with `k2`; anything sealed under `k1` still opens. Keep `k1` until everyone has signed in again, then remove it. A grant still sealed under a key you removed can't be opened, and that person has to sign in again.
+New sign-ins are sealed with `k2`; grants already stored stay under `k1` and still open. A grant is re-sealed only when that person signs in again, so keep `k1` until everyone has done so, then remove it. A person still sealed under a removed key can't be opened and sees "Sign in again" until they sign in.
 
 ## Google Cloud setup
 
@@ -115,7 +115,7 @@ docker run -d --name google-mcp --read-only -p 3000:3000 -v google-mcp-data:/dat
   -e GOOGLE_MCP_OWNER_EMAIL=you@example.com \
   -e GOOGLE_CLIENT_ID=… -e GOOGLE_CLIENT_SECRET=… \
   -e GOOGLE_MCP_ENCRYPTION_KEYS=k1:… -e GOOGLE_MCP_SESSION_SECRET=… \
-  ghcr.io/jfms7s/google-mcp:latest
+  ghcr.io/jfms7s/google-mcp:v0.1.0
 ```
 
 Put a TLS-terminating reverse proxy in front, because `GOOGLE_MCP_PUBLIC_URL` must be https. `GET /healthz` is a health check.

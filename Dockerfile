@@ -24,6 +24,8 @@ ENV NODE_ENV=production
 COPY package*.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# A Docker named volume at /data inherits this owner, so uid 1000 can write it.
+RUN mkdir /data && chown 1000:1000 /data
 # Numeric, not `USER node`: a Kubernetes runAsNonRoot check can't resolve a
 # user name to a uid. 1000:1000 is node:24-alpine's `node` user.
 USER 1000:1000

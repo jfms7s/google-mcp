@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SealError } from '../../src/crypto/seal.js';
 import { describeError, isReauth, ReauthRequired, ScopeMissing } from '../../src/google/errors.js';
 
 const url = new URL('https://google-mcp.example.com');
@@ -26,6 +27,16 @@ describe('describeError', () => {
     expect(isReauth(e)).toBe(true);
   });
 
+  it('maps invalid_client and unauthorized_client to a server-misconfigured message', () => {
+    for (const error of ['invalid_client', 'unauthorized_client']) {
+      const e = gaxios(401, { error, error_description: 'Unauthorized' });
+      expect(describeError(e, url)).toBe(
+        'Google sign-in is misconfigured on the server; tell the owner.',
+      );
+      expect(isReauth(e)).toBe(false);
+    }
+  });
+
   it('maps a 401 to the reauth copy', () => {
     expect(describeError(gaxios(401, { error: { message: 'x' } }), url)).toBe(REAUTH);
   });
@@ -43,6 +54,7 @@ describe('describeError', () => {
   it('maps the typed errors', () => {
     expect(describeError(new ReauthRequired(), url)).toBe(REAUTH);
     expect(describeError(new ScopeMissing(), url)).toBe(APPROVE);
+    expect(describeError(new SealError('Unknown encryption key id'), url)).toBe(REAUTH);
   });
 
   it('maps 404, 429 and 5xx, and everything else', () => {

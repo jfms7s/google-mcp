@@ -1,3 +1,5 @@
+import { SealError } from '../crypto/seal.js';
+
 export class ReauthRequired extends Error {
   constructor() {
     super('Google access was revoked or expired');
@@ -67,10 +69,20 @@ function shapeOf(error: unknown): Shape {
 export function isReauth(error: unknown): boolean {
   if (error instanceof ReauthRequired) return true;
   const { status, oauthError } = shapeOf(error);
+  if (isMisconfigured(oauthError)) return false;
   return oauthError === 'invalid_grant' || status === 401;
 }
 
+/** The token endpoint rejecting our own client: a server setup mistake, not the person's grant. */
+function isMisconfigured(oauthError: string | undefined): boolean {
+  return oauthError === 'invalid_client' || oauthError === 'unauthorized_client';
+}
+
 /** The copy for a Google scope the person has not approved yet. */
+export function reauthCopy(publicUrl: URL): string {
+  return `Your Google access was revoked or expired. Sign in again at ${publicUrl.href.replace(/\/$/, '')}.`;
+}
+
 export function approveCopy(publicUrl: URL): string {
   return `Approve the new permissions at ${publicUrl.href.replace(/\/$/, '')}.`;
 }
@@ -80,13 +92,15 @@ export function approveCopy(publicUrl: URL): string {
  * short error codes: never the request URL, headers, response body or query text.
  */
 export function describeError(error: unknown, publicUrl: URL): string {
-  const base = publicUrl.href.replace(/\/$/, '');
-  const reauth = `Your Google access was revoked or expired. Sign in again at ${base}.`;
+  const reauth = reauthCopy(publicUrl);
   const approve = approveCopy(publicUrl);
-  if (error instanceof ReauthRequired) return reauth;
+  if (error instanceof ReauthRequired || error instanceof SealError) return reauth;
   if (error instanceof ScopeMissing) return approve;
   if (error instanceof InvalidInput) return error.message;
   const { status, oauthError, reasons } = shapeOf(error);
+  if (isMisconfigured(oauthError)) {
+    return 'Google sign-in is misconfigured on the server; tell the owner.';
+  }
   if (oauthError === 'invalid_grant' || status === 401) return reauth;
   if (
     status === 403 &&

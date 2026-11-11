@@ -25,7 +25,7 @@ function auth(): OAuth2Client {
   const client = new OAuth2Client({
     transporterOptions: {
       ...structuredClone(GOOGLE_RETRY),
-      retryConfig: { ...GOOGLE_RETRY.retryConfig, retryDelayMultiplier: 0.01 },
+      retryConfig: { ...GOOGLE_RETRY.retryConfig, retryDelayMultiplier: 1.01 },
       errorRedactor: redactGoogleError,
     },
   });

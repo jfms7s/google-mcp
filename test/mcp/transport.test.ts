@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SERVICE_SCOPES } from '../../src/access.js';
 import { createApp, startHttp } from '../../src/app.js';
 import type { Config } from '../../src/config.js';
+import { seal } from '../../src/crypto/seal.js';
 import { newPersonalToken } from '../../src/crypto/tokens.js';
+import { GoogleAccess } from '../../src/google/oauth.js';
 import { defineTool } from '../../src/mcp/types.js';
-import { openStore, type Level, type Store } from '../../src/store/store.js';
+import { openStore, type Level, type Person, type Store } from '../../src/store/store.js';
 import { accountTools, type ToolFactory } from '../../src/tools.js';
 
 const PUBLIC = new URL('https://mcp.example.com/');
@@ -49,18 +51,23 @@ let close: () => Promise<void>;
 let base: string;
 let logs: string[];
 const google = {
-  clientFor: vi.fn(() => ({}) as OAuth2Client),
+  clientFor: vi.fn<(person: Person) => OAuth2Client>(() => ({}) as OAuth2Client),
   drop: vi.fn(),
   authUrl: vi.fn(() => ''),
   exchange: vi.fn(),
   revoke: vi.fn(),
 };
 
-function addPerson(scopes: string[], level: Level = 'read', sub = 'sub-1') {
+function addPerson(
+  scopes: string[],
+  level: Level = 'read',
+  sub = 'sub-1',
+  sealedRefreshToken = 'sealed',
+) {
   const person = store.upsertPerson({
     googleSub: sub,
     email: `${sub}@example.com`,
-    sealedRefreshToken: 'sealed',
+    sealedRefreshToken,
     scopes,
   });
   const { token, hash } = newPersonalToken();
@@ -198,5 +205,64 @@ describe('/mcp', () => {
     expect(
       logs.some((l) => /^google-mcp: person=\d+ tool=google_whoami outcome=ok ms=\d+$/.test(l)),
     ).toBe(true);
+  });
+
+  it('a call refused by blocked logs outcome=error', async () => {
+    const { token } = addPerson(['openid', 'email']);
+    const c = await client(token);
+    await c.callTool({ name: 'gmail_demo', arguments: {} });
+    await c.close();
+    expect(logs.some((l) => /tool=gmail_demo outcome=error /.test(l))).toBe(true);
+  });
+
+  it('keeps two people apart', async () => {
+    const a = addPerson(ALL, 'read', 'sub-a');
+    const b = addPerson(ALL, 'read', 'sub-b');
+    google.clientFor.mockClear();
+    const ca = await client(a.token);
+    const cb = await client(b.token);
+    const who = async (c: Client) =>
+      (
+        JSON.parse(text(await c.callTool({ name: 'google_whoami', arguments: {} }))) as {
+          email: string;
+        }
+      ).email;
+    expect(await who(ca)).toBe('sub-a@example.com');
+    expect(await who(cb)).toBe('sub-b@example.com');
+    await ca.close();
+    await cb.close();
+    const ids = google.clientFor.mock.calls.map(([p]) => (p as { id: number }).id);
+    expect(ids.filter((id) => id === a.person.id).length).toBeGreaterThan(0);
+    expect(ids.filter((id) => id === b.person.id).length).toBeGreaterThan(0);
+    expect(
+      google.clientFor.mock.calls.every(([p]) => [a.person.id, b.person.id].includes(p.id)),
+    ).toBe(true);
+  });
+
+  describe('a grant sealed under a removed key', () => {
+    const real = new GoogleAccess({
+      clientId: 'id',
+      clientSecret: 'secret',
+      redirectUri: 'https://mcp.example.com/auth/callback',
+      keys: { active: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
+    });
+    const gone = { active: 'k0', keys: new Map([['k0', randomBytes(32)]]) };
+
+    it('still lists tools and answers whoami, and tells other tools to sign in again', async () => {
+      google.clientFor.mockImplementation((p: Person) => real.clientFor(p));
+      const { token } = addPerson(ALL, 'read', 'sub-1', seal('1//rt', 'person:sub-1', gone));
+      const c = await client(token);
+      expect((await c.listTools()).tools.map((t) => t.name)).toContain('gmail_demo');
+      const who = await c.callTool({ name: 'google_whoami', arguments: {} });
+      expect(who.isError).toBeFalsy();
+      expect(JSON.parse(text(who))).toMatchObject({ email: 'sub-1@example.com' });
+      const r = await c.callTool({ name: 'gmail_demo', arguments: {} });
+      expect(r.isError).toBe(true);
+      expect(text(r)).toBe(
+        'Your Google access was revoked or expired. Sign in again at https://mcp.example.com.',
+      );
+      await c.close();
+      google.clientFor.mockImplementation(() => ({}) as OAuth2Client);
+    });
   });
 });

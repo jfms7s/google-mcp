@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import type { Server } from 'node:http';
+import { OAuth2Client } from 'google-auth-library';
 import express from 'express';
 import type { ErrorRequestHandler, Request, Response } from 'express';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -7,7 +8,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { filterByLevel, serviceApproved } from '../access.js';
 import type { Config } from '../config.js';
 import { hashToken } from '../crypto/tokens.js';
-import { approveCopy, describeError, isReauth } from '../google/errors.js';
+import { SealError } from '../crypto/seal.js';
+import { approveCopy, describeError, isReauth, reauthCopy } from '../google/errors.js';
 import type { GoogleAccess } from '../google/oauth.js';
 import type { Store } from '../store/store.js';
 import type { ToolFactory } from '../tools.js';
@@ -83,21 +85,39 @@ export function mcpRouter(deps: McpDeps): express.Router {
     });
 
     try {
+      // A grant that can't be unsealed must not take the whole account down: listing
+      // tools and whoami still work, everything else says to sign in again.
+      let sealBroken = false;
+      let auth: OAuth2Client;
+      try {
+        auth = google.clientFor(person);
+      } catch (error) {
+        if (!(error instanceof SealError)) throw error;
+        sealBroken = true;
+        auth = new OAuth2Client();
+      }
       const tools = filterByLevel(
         deps.buildTools({
           person,
           token,
-          auth: google.clientFor(person),
+          auth,
           publicUrl: config.publicUrl,
         }),
         token.level,
       );
       const server = (live.server = createServer(
         tools,
-        (tool) =>
-          tool.service !== 'account' && !serviceApproved(person.scopes, tool.service, tool.level)
-            ? approveCopy(config.publicUrl)
-            : undefined,
+        (tool) => {
+          let message: string | undefined;
+          if (tool.service !== 'account') {
+            if (sealBroken) message = reauthCopy(config.publicUrl);
+            else if (!serviceApproved(person.scopes, tool.service, tool.level)) {
+              message = approveCopy(config.publicUrl);
+            }
+          }
+          if (message !== undefined) failed = true;
+          return message;
+        },
         (error) => {
           failed = true;
           if (isReauth(error)) google.drop(person.id);
