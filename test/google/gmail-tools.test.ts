@@ -17,7 +17,7 @@ const fixture = (name: string): Record<string, unknown> =>
 const b64 = (s: string): string => Buffer.from(s).toString('base64url');
 
 const server = setupServer();
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 

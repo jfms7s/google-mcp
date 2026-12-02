@@ -33,7 +33,7 @@ const token = { id: 1, personId: 1, name: 't', level: 'read' } as TokenRow;
 
 let labelsAuth: string | null;
 
-beforeAll(() => googleServer.listen({ onUnhandledRequest: 'error' }));
+beforeAll(() => googleServer.listen({ onUnhandledFrame: 'error' }));
 afterAll(() => googleServer.close());
 beforeEach(() => {
   labelsAuth = null;
