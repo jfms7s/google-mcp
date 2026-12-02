@@ -55,7 +55,7 @@ let close: () => Promise<void>;
 let base: string;
 let token: string;
 
-beforeAll(() => msw.listen({ onUnhandledRequest: 'error' }));
+beforeAll(() => msw.listen({ onUnhandledFrame: 'error' }));
 afterAll(() => msw.close());
 beforeEach(async () => {
   store = openStore(':memory:');

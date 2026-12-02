@@ -44,7 +44,7 @@ const okToken = (extra: Record<string, unknown> = {}) => ({
   },
 });
 
-beforeAll(() => googleServer.listen({ onUnhandledRequest: 'error' }));
+beforeAll(() => googleServer.listen({ onUnhandledFrame: 'error' }));
 afterAll(() => googleServer.close());
 beforeEach(() => mock.reset());
 afterEach(() => googleServer.resetHandlers());

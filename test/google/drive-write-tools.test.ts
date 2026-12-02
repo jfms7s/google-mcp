@@ -18,7 +18,7 @@ const MB = 1024 * 1024;
 
 const server = setupServer();
 // Any request without a handler fails the test, so "no request was made" is proven.
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 

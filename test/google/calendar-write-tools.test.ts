@@ -16,7 +16,7 @@ const ME = 'me@example.com';
 
 const server = setupServer();
 // Any request without a handler fails the test, so "no write was made" is proven.
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
