@@ -39,7 +39,7 @@
     "drive"
   ],
   "dependencies": {
-    "@googleapis/calendar": "^16.0.0",
+    "@googleapis/calendar": "^20.1.0",
     "@googleapis/drive": "^22.0.0",
     "@googleapis/gmail": "^18.0.0",
     "@googleapis/sheets": "^14.0.0",
