@@ -8,3 +8,5 @@ docs
 .worktrees
 *.log
 .env
+.stryker-tmp
+reports/mutation
