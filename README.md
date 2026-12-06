@@ -232,6 +232,24 @@ npm ci
 npm run format:check && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
+## Mutation testing
+
+[StrykerJS](https://stryker-mutator.io/) with the Vitest runner checks that the tests fail when the code changes. The config is `stryker.config.mjs`.
+
+```bash
+mkdir -p ~/.cache/mutation-tmp
+TMPDIR=~/.cache/mutation-tmp npm run test:mutation
+```
+
+- **Scope:** all of `src/` except the entry point (`src/index.ts`) and the Express app wiring (`src/app.ts`). `src/mcp/transport.ts` stays in because it holds the bearer check and the per-tool level gate. The list is in `stryker.config.mjs` and repeated in the workflow's `paths:` and diff step; change all three together.
+- **Baseline:** 73.9% on 2026-12-05 (3,429 mutants: 2,532 killed, 2 timed out, 761 survived, 134 not covered; 256 static mutants ignored, no runtime errors; about 29 minutes locally with concurrency 2). This score is a lower bound because of `ignoreStatic` (next point): 188 of the 761 survivors are hybrid mutants, and some of those may be false survivors. The survivors worth a test are tracked in an issue outside this repo, and each one there was confirmed with `ignoreStatic: false`.
+- **Static mutants** (module-level values such as the zod schemas) are skipped with `ignoreStatic: true`: each one reruns the whole suite. The catch: a mutant in code that runs both at module load and inside tests is then tested with only the tests that cover it inside a test, so it can show as survived when another test would kill it. Before writing a test for a survivor, rerun its lines with `ignoreStatic: false` (a wrapper config outside the repo, `{ ...base, ignoreStatic: false }`, with `--mutate <file>:<lines>`).
+- **Threshold:** `thresholds.break` is 68 (baseline floor minus 5): the run fails below it. Raise it as the score improves; don't lower it to get a red run through.
+- **Report:** `reports/mutation/index.html` (and `mutation.json`). Runs are incremental: `reports/mutation/stryker-incremental.json` lets the next local run retest only what changed. Delete it for a clean run.
+- **CI:** `.github/workflows/mutation.yml` runs the full scope every Wednesday at 02:27 UTC (and on demand with `gh workflow run mutation.yml`) and uploads the `mutation-report` artifact. On pull requests it mutates only the changed files in scope and only reports; it never blocks a merge.
+- **No network:** the tests mock Google with msw and keep the store in memory or a temporary directory, so a mutation run reads no real token and contacts no Google API.
+- **Equivalent mutants:** when a surviving mutant can't change behaviour, disable it on the line above with a reason, for example `// Stryker disable next-line EqualityOperator: the list is never empty here`. Don't disable a mutant just because no test catches it; add the test.
+
 ## License
 
 MIT
