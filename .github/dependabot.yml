@@ -15,3 +15,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # No pull request builds the image and CI tests on the setup-node major, so a Node major
+    # bump of the base image would pass untested. Bump the base image's Node major by hand.
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
