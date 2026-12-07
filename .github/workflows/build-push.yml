@@ -74,7 +74,7 @@ jobs:
           load: true
           push: false
           cache-from: type=gha,scope=image-smoke
-          cache-to: type=gha,scope=image-smoke,mode=max,ignore-error=true
+          cache-to: type=gha,scope=image-smoke,mode=min,ignore-error=true
           tags: google-mcp:ci
 
       - name: Smoke-test the image
