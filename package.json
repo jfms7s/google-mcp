@@ -42,7 +42,7 @@
   "dependencies": {
     "@googleapis/calendar": "^20.1.0",
     "@googleapis/drive": "^22.0.0",
-    "@googleapis/gmail": "^18.0.0",
+    "@googleapis/gmail": "^22.1.0",
     "@googleapis/sheets": "^14.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^12.11.1",
