@@ -12,7 +12,6 @@ export default {
     '!**/*.spec.ts',
     '!**/__tests__/**',
   ],
-  // Static mutants (module-level values such as the zod schemas) rerun the whole suite each.
   ignoreStatic: true,
   reporters: ['clear-text', 'progress', 'html', 'json'],
   htmlReporter: { fileName: 'reports/mutation/index.html' },
@@ -22,5 +21,5 @@ export default {
   concurrency: 2,
   timeoutMS: 10000,
   timeoutFactor: 2,
-  thresholds: { high: 80, low: 60, break: 68 }, // floor(baseline 73.9) - 5
+  thresholds: { high: 80, low: 60, break: 68 },
 };

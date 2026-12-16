@@ -3,9 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toolText } from '../render.js';
 import type { ToolDefinition } from './types.js';
 
-// Read at runtime rather than imported: package.json sits outside rootDir
-// ("src"), so a JSON import would nest the build output under dist/src. The
-// relative path resolves from both src/mcp (tests) and dist/mcp (the image).
+// Read at runtime, not imported: a JSON import would nest the build under dist/src.
 const { version } = createRequire(import.meta.url)('../../package.json') as { version: string };
 
 export function createServer(
