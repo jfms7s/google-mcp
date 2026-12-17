@@ -15,7 +15,10 @@ const NEITHER = 'Give message_ids or thread_ids.';
 const server = setupServer();
 // Any request without a handler fails the test, so "no write was made" is proven.
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
-afterEach(() => server.resetHandlers());
+afterEach(() => {
+  server.resetHandlers();
+  server.events.removeAllListeners();
+});
 afterAll(() => server.close());
 
 function auth(): OAuth2Client {
@@ -177,11 +180,18 @@ describe('gmail_modify_labels', () => {
 
   it('a failing thread stops new calls, waits for those in flight and says what changed', async () => {
     const seen = mock();
+    // The successful calls are held until t2's 500 has been delivered, so exactly the five
+    // calls that start first are in flight when the failure lands, whatever the scheduling.
+    let release!: () => void;
+    const failed = new Promise<void>((r) => (release = r));
+    server.events.on('response:mocked', ({ request }) => {
+      if (new URL(request.url).pathname.endsWith('/threads/t2/modify')) setImmediate(release);
+    });
     server.use(
       http.post(`${API}/threads/:id/modify`, async ({ params }) => {
         seen.threads.push({ id: String(params.id), body: null });
         if (params.id === 't2') return new HttpResponse(null, { status: 500 });
-        await new Promise((r) => setTimeout(r, 30));
+        await failed;
         return HttpResponse.json({ id: params.id });
       }),
     );
@@ -190,7 +200,6 @@ describe('gmail_modify_labels', () => {
       thread_ids: ids,
       add: ['Label_12'],
     });
-    await new Promise((r) => setTimeout(r, 80));
     expect(isError).toBe(true);
     expect(text).toBe(
       "Google didn't answer clearly; this change may or may not have gone through. Check before trying again. 4 of 8 threads were changed before it stopped; changing labels again is safe.",
