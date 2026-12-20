@@ -225,6 +225,7 @@ export function webRouter(deps: WebDeps): express.Router {
       );
     if (name.length < 1 || name.length > 64) return fail('The name must be 1 to 64 characters.');
     if (
+      // Stryker disable next-line ConditionalExpression: equivalent. Without this check an undefined max gives LEVELS.indexOf(undefined) === -1, so the last clause refuses every valid level anyway.
       max === undefined ||
       !(LEVELS as readonly string[]).includes(level) ||
       LEVELS.indexOf(level as Level) > LEVELS.indexOf(max)
