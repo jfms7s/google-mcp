@@ -7,6 +7,7 @@ import { REQUESTED_SCOPES, SCOPE } from '../../src/access.js';
 import type { Keyring } from '../../src/config.js';
 import { hashToken } from '../../src/crypto/tokens.js';
 import { unseal } from '../../src/crypto/seal.js';
+import { SESSION_COOKIE, SESSION_TTL_MS, issueSession } from '../../src/web/session.js';
 import type { Exchanged, GoogleAccess } from '../../src/google/oauth.js';
 import { openStore, type Store } from '../../src/store/store.js';
 import { webRouter } from '../../src/web/routes.js';
@@ -244,6 +245,49 @@ describe('sign-in', () => {
     expect(store.listTokens(person.id)).toHaveLength(0);
   });
 
+  it('a session cookie past its expiry counts as signed out', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const b = new Browser();
+      await b.signIn();
+      expect((await b.req('/')).text).toContain('ann@example.com');
+      vi.setSystemTime(Date.now() + SESSION_TTL_MS + 1000);
+      expect((await b.req('/')).text).toContain('Sign in with Google');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a session naming the right person id but another Google sub counts as signed out', async () => {
+    const b = new Browser();
+    await b.signIn();
+    const person = store.getPersonByEmail('ann@example.com')!;
+    expect((await b.req('/')).text).toContain('ann@example.com');
+    b.jar.set(
+      SESSION_COOKIE,
+      issueSession({ id: person.id, googleSub: 'sub-someone-else' }, sessionSecret, Date.now()),
+    );
+    expect((await b.req('/')).text).toContain('Sign in with Google');
+    b.jar.set(
+      SESSION_COOKIE,
+      issueSession({ id: person.id, googleSub: person.googleSub }, sessionSecret, Date.now()),
+    );
+    expect((await b.req('/')).text).toContain('ann@example.com');
+  });
+
+  it('callback with a valid state but no code (or an empty one) → 400, no exchange', async () => {
+    const b = new Browser();
+    const start = await b.req('/auth/google');
+    const state = new URL(start.res.headers.get('location')!).searchParams.get('state')!;
+    const noCode = await b.req(`/auth/callback?state=${state}`);
+    expect(noCode.res.status).toBe(400);
+    const start2 = await b.req('/auth/google');
+    const state2 = new URL(start2.res.headers.get('location')!).searchParams.get('state')!;
+    const emptyCode = await b.req(`/auth/callback?code=&state=${state2}`);
+    expect(emptyCode.res.status).toBe(400);
+    expect(google.exchange).not.toHaveBeenCalled();
+  });
+
   it('partial grant shows Drive "not approved" and an approve link', async () => {
     google.exchange.mockResolvedValue(
       exchanged({
@@ -342,6 +386,31 @@ describe('tokens', () => {
     await b.signIn();
     expect((await b.createToken('')).res.status).toBe(400);
     expect((await b.createToken('x'.repeat(65))).res.status).toBe(400);
+  });
+
+  it('accepts a name of exactly 64 characters', async () => {
+    const b = new Browser();
+    await b.signIn();
+    const { res } = await b.createToken('x'.repeat(64));
+    expect(res.status).toBe(200);
+  });
+
+  it('refuses an unknown level', async () => {
+    const b = new Browser();
+    await b.signIn();
+    const { res } = await b.createToken('x', 'admin');
+    expect(res.status).toBe(400);
+    expect(store.listTokens(store.getPersonByEmail('ann@example.com')!.id)).toHaveLength(0);
+  });
+
+  it('refuses any level when the person has approved no Gmail, Calendar or Drive access', async () => {
+    google.exchange.mockResolvedValue(exchanged({ scopes: ['openid', 'email'] }));
+    const b = new Browser();
+    await b.signIn();
+    const { res, text } = await b.createToken('x', 'read');
+    expect(res.status).toBe(400);
+    expect(text).toContain('That level is not available for your Google approvals.');
+    expect(store.listTokens(store.getPersonByEmail('ann@example.com')!.id)).toHaveLength(0);
   });
 
   it('the level select disables levels above the maximum', async () => {
@@ -527,6 +596,15 @@ describe('admin', () => {
     await b.signIn();
     const spy = vi.spyOn(store, 'revokeToken');
     const { res } = await b.req('/tokens/abc/revoke', { form: { csrf: await b.csrf() } });
+    expect(res.status).toBe(303);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it.each(['0', '-1', '1.5'])('revoking token id %s does not touch the store', async (id) => {
+    const b = new Browser();
+    await b.signIn();
+    const spy = vi.spyOn(store, 'revokeToken');
+    const { res } = await b.req(`/tokens/${id}/revoke`, { form: { csrf: await b.csrf() } });
     expect(res.status).toBe(303);
     expect(spy).not.toHaveBeenCalled();
   });

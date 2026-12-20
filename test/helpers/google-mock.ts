@@ -13,8 +13,8 @@ const b64 = (v: object | Buffer): string =>
 
 /** An RS256 ID token signed with the key the mocked certs endpoint serves. */
 export function idToken(claims: {
-  sub: string;
-  email: string;
+  sub?: string | undefined;
+  email?: string | undefined;
   aud?: string;
   email_verified?: boolean;
 }): string {

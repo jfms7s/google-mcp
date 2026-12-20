@@ -57,6 +57,24 @@ describe('describeError', () => {
     expect(isReauth(reason)).toBe(false);
   });
 
+  describe('isReauth', () => {
+    it('is true for ReauthRequired', () => {
+      expect(isReauth(new ReauthRequired())).toBe(true);
+    });
+
+    it('is true for a bare 401 and for invalid_grant', () => {
+      expect(isReauth(gaxios(401, { error: { message: 'x' } }))).toBe(true);
+      expect(isReauth(gaxios(400, { error: 'invalid_grant' }))).toBe(true);
+    });
+
+    it('is false for other failures', () => {
+      expect(isReauth(gaxios(500, {}))).toBe(false);
+      expect(isReauth(gaxios(403, {}))).toBe(false);
+      expect(isReauth(new Error('boom'))).toBe(false);
+      expect(isReauth(new ScopeMissing())).toBe(false);
+    });
+  });
+
   it('maps the typed errors', () => {
     expect(describeError(new ReauthRequired(), url)).toBe(REAUTH);
     expect(describeError(new ScopeMissing(), url)).toBe(APPROVE);
