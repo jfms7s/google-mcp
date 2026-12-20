@@ -53,7 +53,20 @@ const modifyTool = defineTool({
     return { ok: true };
   },
 });
-const factory: ToolFactory = (ctx) => [...accountTools(ctx), gmailTool, modifyTool];
+const failingTool = defineTool({
+  name: 'gmail_fail_demo',
+  description: 'demo',
+  inputSchema: {},
+  annotations: { readOnlyHint: true },
+  service: 'gmail',
+  level: 'read',
+  untrusted: false,
+  handler: async () => {
+    throw Object.assign(new Error('Request failed'), { response: { status: failStatus } });
+  },
+});
+let failStatus = 401;
+const factory: ToolFactory = (ctx) => [...accountTools(ctx), gmailTool, modifyTool, failingTool];
 
 let store: Store;
 let close: () => Promise<void>;
@@ -128,6 +141,22 @@ describe('/mcp', () => {
     const r = await post();
     expect(r.status).toBe(401);
     expect(await r.json()).toEqual({ error: 'unauthorized' });
+  });
+
+  describe('Authorization header shapes', () => {
+    it.each([
+      ['Bearer', (t: string) => `Bearer ${t}`, 200],
+      ['a lowercase scheme', (t: string) => `bearer ${t}`, 200],
+      ['two spaces after the scheme', (t: string) => `Bearer  ${t}`, 200],
+      ['a tab after the scheme', (t: string) => `Bearer\t${t}`, 200],
+      ['text before the scheme', (t: string) => `xBearer ${t}`, 401],
+      ['a different scheme', (t: string) => `Basic ${t}`, 401],
+      ['no scheme', (t: string) => t, 401],
+      ['a scheme with no token', () => 'Bearer ', 401],
+    ])('%s -> %i', async (_name, header, status) => {
+      const { token } = addPerson(ALL);
+      expect((await post({ authorization: header(token) })).status).toBe(status);
+    });
   });
 
   it('revoked token -> 401', async () => {
@@ -329,6 +358,33 @@ describe('/mcp', () => {
     expect(
       google.clientFor.mock.calls.every(([p]) => [a.person.id, b.person.id].includes(p.id)),
     ).toBe(true);
+  });
+
+  describe('dropping the cached client', () => {
+    it('drops it when a tool fails with a bare 401', async () => {
+      failStatus = 401;
+      const { token, person } = addPerson(ALL);
+      const c = await client(token);
+      google.drop.mockClear();
+      const r = await c.callTool({ name: 'gmail_fail_demo', arguments: {} });
+      expect(r.isError).toBe(true);
+      expect(text(r)).toBe(
+        'Your Google access was revoked or expired. Sign in again at https://mcp.example.com.',
+      );
+      expect(google.drop).toHaveBeenCalledWith(person.id);
+      await c.close();
+    });
+
+    it('keeps it when a tool fails with a 500', async () => {
+      failStatus = 500;
+      const { token } = addPerson(ALL);
+      const c = await client(token);
+      google.drop.mockClear();
+      const r = await c.callTool({ name: 'gmail_fail_demo', arguments: {} });
+      expect(r.isError).toBe(true);
+      expect(google.drop).not.toHaveBeenCalled();
+      await c.close();
+    });
   });
 
   describe('a grant sealed under a removed key', () => {

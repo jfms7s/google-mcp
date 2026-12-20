@@ -144,6 +144,17 @@ describe('gmail_send', () => {
     expect(upload!.text).toBe(p['body']);
   });
 
+  it('send with no recipient at all is refused before any request', async () => {
+    const { text, isError } = await call('gmail_send', {
+      to: [],
+      subject: 'Hi',
+      body: 'Hello',
+      confirm: true,
+    });
+    expect(isError).toBe(true);
+    expect(text).toBe('Give at least one recipient in to, cc or bcc.');
+  });
+
   it('a subject with a line break is refused before any request', async () => {
     const { text, isError } = await call('gmail_send', {
       ...args,
@@ -294,6 +305,26 @@ describe('gmail_update_draft', () => {
     expect(upload!.text).toBe('New body');
   });
 
+  it('update_draft of a draft with no recipients still updates it', async () => {
+    let upload: Uploaded | undefined;
+    server.use(
+      http.get(`${API}/drafts/d1`, () =>
+        HttpResponse.json({
+          id: 'd1',
+          message: stored('m-old', 'th1', { From: ME, Subject: 'Notes' }, 'Old body'),
+        }),
+      ),
+      http.put(`${UPLOAD}/drafts/d1`, async ({ request }) => {
+        upload = await uploadedMail(request);
+        return HttpResponse.json({ id: 'd1', message: { id: 'm-new', threadId: 'th1' } });
+      }),
+    );
+    const { data, isError } = await call('gmail_update_draft', { draft_id: 'd1', body: 'New' });
+    expect(isError).toBe(false);
+    expect(data['draft_id']).toBe('d1');
+    expect(upload!.text).toBe('New');
+  });
+
   it('given fields replace the old ones', async () => {
     let upload: Uploaded | undefined;
     server.use(
@@ -408,6 +439,25 @@ describe('gmail_send_draft', () => {
     expect(body.startsWith('Yes.\n\n> qqq')).toBe(true);
     expect(body.length).toBeLessThan(20_200);
     expect(body).toContain('[truncated,');
+  });
+
+  it.each([
+    ['To', { To: 'ann@example.com, Bad <secret-bad>' }],
+    ['Cc', { To: 'ann@example.com', Cc: 'cc@example.com, Bad <secret-bad>' }],
+    ['Bcc', { To: 'ann@example.com', Bcc: 'Bad <secret-bad>' }],
+  ])('send_draft refuses a draft with a bad %s address without echoing it', async (_h, headers) => {
+    server.use(
+      http.get(`${API}/drafts/d1`, () =>
+        HttpResponse.json({
+          id: 'd1',
+          message: stored('m1', 'th1', { From: ME, Subject: 'Hi', ...headers }, 'Body'),
+        }),
+      ),
+    );
+    const { text, isError } = await call('gmail_send_draft', { draft_id: 'd1' });
+    expect(isError).toBe(true);
+    expect(text).toBe("This draft has a recipient that isn't an email address; fix it in Gmail.");
+    expect(text).not.toContain('secret-bad');
   });
 
   it('send_draft with confirm posts drafts/send with the id', async () => {
@@ -580,6 +630,21 @@ describe('gmail_reply', () => {
     );
   });
 
+  it('a reply to a message with no sender and no cc is refused for want of a recipient', async () => {
+    server.use(
+      http.get(ORIG, () =>
+        HttpResponse.json(stored('orig', 'th-orig', { Subject: 'Plans' }, 'Shall we?')),
+      ),
+    );
+    const { text, isError } = await call('gmail_reply', {
+      message_id: 'orig',
+      body: 'Yes',
+      confirm: true,
+    });
+    expect(isError).toBe(true);
+    expect(text).toBe('Give at least one recipient in to, cc or bcc.');
+  });
+
   it('a malformed caller cc keeps the address copy', async () => {
     const { text, isError } = await call('gmail_reply', {
       message_id: 'orig',
@@ -689,7 +754,31 @@ describe('gmail_forward', () => {
   });
 
   it('a forward needs a recipient before any request', async () => {
-    const { isError } = await call('gmail_forward', { message_id: 'orig', to: [], confirm: true });
+    const { text, isError } = await call('gmail_forward', {
+      message_id: 'orig',
+      to: [],
+      confirm: true,
+    });
+    expect(isError).toBe(true);
+    expect(text).toBe('Give at least one recipient in to, cc or bcc.');
+  });
+
+  it('attachments totalling exactly 10 MB are forwarded', async () => {
+    serve(10 * 1024 * 1024);
+    const { data, isError } = await call('gmail_forward', {
+      message_id: 'orig',
+      to: ['zoe@example.com'],
+    });
+    expect(isError).toBe(false);
+    expect(data['requires']).toBe('confirm: true');
+  });
+
+  it('attachments one byte over 10 MB are refused', async () => {
+    serve(10 * 1024 * 1024 + 1);
+    const { isError } = await call('gmail_forward', {
+      message_id: 'orig',
+      to: ['zoe@example.com'],
+    });
     expect(isError).toBe(true);
   });
 });

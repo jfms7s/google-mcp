@@ -99,7 +99,59 @@ describe('exchange', () => {
   });
 });
 
+describe('exchange validation', () => {
+  it('refuses a token response without an ID token', async () => {
+    mock.token = [okToken({ id_token: undefined })];
+    await expect(access().exchange('code')).rejects.toThrow('Google returned no ID token');
+  });
+
+  it('refuses an ID token without sub', async () => {
+    mock.token = [okToken({ id_token: idToken({ sub: undefined, email: 'a@example.com' }) })];
+    await expect(access().exchange('code')).rejects.toThrow('Google ID token lacks sub or email');
+  });
+
+  it('refuses an ID token without email', async () => {
+    mock.token = [okToken({ id_token: idToken({ sub: 'sub-1', email: undefined }) })];
+    await expect(access().exchange('code')).rejects.toThrow('Google ID token lacks sub or email');
+  });
+
+  it('reports an unverified email as unverified', async () => {
+    mock.token = [
+      okToken({
+        id_token: idToken({ sub: 'sub-1', email: 'a@example.com', email_verified: false }),
+      }),
+    ];
+    expect((await access().exchange('code')).emailVerified).toBe(false);
+  });
+
+  it('drops empty scope entries and returns no scopes when none are granted', async () => {
+    mock.token = [okToken({ scope: 'scope-a  scope-b ' })];
+    expect((await access().exchange('code')).scopes).toEqual(['scope-a', 'scope-b']);
+    mock.token = [okToken({ scope: undefined })];
+    expect((await access().exchange('code')).scopes).toEqual([]);
+  });
+});
+
 describe('clientFor', () => {
+  it('builds a new client when the sealed refresh token changed', () => {
+    const a = access();
+    const before = person();
+    const first = a.clientFor(before);
+    const after = { ...before, sealedRefreshToken: seal('1//new-refresh', 'person:sub-1', keys) };
+    const second = a.clientFor(after);
+    expect(second).not.toBe(first);
+    expect(second.credentials.refresh_token).toBe('1//new-refresh');
+  });
+
+  it('keeps a client idle for exactly an hour', () => {
+    let now = 1_000_000;
+    const a = access(() => now);
+    const p = person();
+    const first = a.clientFor(p);
+    now += 60 * 60 * 1000;
+    expect(a.clientFor(p)).toBe(first);
+  });
+
   it('reuses one access token for two calls', async () => {
     mock.token = [okToken()];
     const a = access();

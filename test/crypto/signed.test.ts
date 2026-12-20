@@ -22,5 +22,15 @@ describe('signed values', () => {
   it('malformed → undefined', () => {
     expect(verify('nodot', secret)).toBeUndefined();
     expect(verify('abc.', secret)).toBeUndefined();
+    expect(verify('', secret)).toBeUndefined();
+  });
+
+  it('a value without a dot is not verified even when it is a bare signature', () => {
+    const mac = sign('', secret).slice(1);
+    expect(verify(mac, secret)).toBeUndefined();
+  });
+
+  it('a dot at position zero verifies the empty value', () => {
+    expect(verify(sign('', secret), secret)).toBe('');
   });
 });
