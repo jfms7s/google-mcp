@@ -331,6 +331,7 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
             visible_to: [
               ...new Set([...others([{ email: organizer }], me), ...others(guests, me)]),
             ],
+            note: 'Anyone who can read a calendar holding this event may see the comment too.',
           }),
           run: async () => {
             const { data } = await api.events.patch({

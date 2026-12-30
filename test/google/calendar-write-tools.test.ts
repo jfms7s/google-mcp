@@ -449,6 +449,7 @@ describe('calendar_respond_event', () => {
           comment: 'private note',
           organizer: 'boss@example.com',
           visible_to: ['boss@example.com', 'zoe@example.com'],
+          note: 'Anyone who can read a calendar holding this event may see the comment too.',
         },
         requires: 'confirm: true',
       });

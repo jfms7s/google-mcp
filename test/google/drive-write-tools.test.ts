@@ -2,7 +2,7 @@ import { OAuth2Client } from 'google-auth-library';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { describeError } from '../../src/google/errors.js';
+import { describeError, reauthCopy } from '../../src/google/errors.js';
 import { driveWriteTools, uploadBytes } from '../../src/google/drive-write-tools.js';
 import { GOOGLE_RETRY, redactGoogleError } from '../../src/google/oauth.js';
 import type { ToolContext } from '../../src/tools.js';
@@ -707,12 +707,79 @@ describe('writes others can see need confirm', () => {
       size_bytes: 6,
       content: 'secret',
     });
-    const long = await call('drive_update_content', { file_id: 'f1', content: 'a'.repeat(5000) });
-    expect(long.data.preview.content).toContain('1000 more characters');
-    const binary = await call('drive_update_content', { file_id: 'f1', content_base64: 'YQ==' });
+    const binary = await call('drive_update_content', { file_id: 'f1', content_base64: '/w==' });
     expect(binary.data.preview).toMatchObject({ action: 'update_content', size_bytes: 1 });
     expect(binary.data.preview).not.toHaveProperty('content');
     const rename = await call('drive_rename', { file_id: 'f1', name: 'n' });
     expect(rename.data.preview).toMatchObject({ action: 'rename', file_id: 'f1', name: 'n' });
+  });
+
+  it.each(['drive_upload', 'drive_update_content'])(
+    '%s: a long text shows its head, its tail and how much is left out',
+    async (tool) => {
+      server.use(...lookups({ p1: { ...folder, ...sharedMeta }, f1: { ...file, ...sharedMeta } }));
+      const content = `HEAD${'a'.repeat(1996)}${'m'.repeat(1000)}${'z'.repeat(1996)}TAIL`;
+      const base64 = Buffer.from(content).toString('base64');
+      const args = { name: 'n', parent_id: 'p1', file_id: 'f1' };
+      for (const given of [{ content }, { content_base64: base64 }]) {
+        const { data } = await call(tool, { ...args, ...given });
+        expect(data.preview.content).toBe(
+          `${content.slice(0, 2000)}\n…[1000 characters left out; the whole content is written]…\n${content.slice(-2000)}`,
+        );
+      }
+    },
+  );
+
+  it('cuts a text only past 4000 characters', async () => {
+    server.use(...lookups({ f1: { ...file, ...sharedMeta } }));
+    const preview = async (content: string) =>
+      (await call('drive_update_content', { file_id: 'f1', content })).data.preview.content;
+    expect(await preview('a'.repeat(4000))).toBe('a'.repeat(4000));
+    expect(await preview('a'.repeat(4001))).toContain('[1 characters left out;');
+  });
+
+  it('shows base64 content that is UTF-8 text as text', async () => {
+    server.use(...lookups({ f1: { ...file, ...sharedMeta } }));
+    const { data } = await call('drive_update_content', {
+      file_id: 'f1',
+      content_base64: Buffer.from('héllo').toString('base64'),
+    });
+    expect(data.preview).toMatchObject({ size_bytes: 6, content: 'héllo' });
+  });
+
+  it.each([
+    ['a file', 'text/plain', undefined],
+    ['a folder', FOLDER, 'This is a folder: its contents go with it.'],
+  ])('the preview of moving %s names it', async (_, mimeType, note) => {
+    const seen = writes();
+    server.use(
+      ...lookups({
+        f1: { name: 'Plans', mimeType, parents: ['old1'], ...PRIVATE },
+        dest: { ...folder, ...sharedMeta },
+        old1: myFolder,
+      }),
+    );
+    const { data } = await call('drive_move', { file_id: 'f1', folder_id: 'dest' });
+    expect(data.preview).toMatchObject({ name: 'Plans', mime_type: mimeType });
+    expect(data.preview.note).toBe(note);
+    expect(seen.count).toBe(0);
+  });
+
+  it.each([
+    ['drive_create_folder', { name: 'n', parent_id: 'p1' }, { p1: 401 }],
+    ['drive_upload', { name: 'n', content: 'x', parent_id: 'p1' }, { p1: 401 }],
+    ['drive_rename', { file_id: 'f1', name: 'n' }, { f1: 401 }],
+    [
+      'drive_move',
+      { file_id: 'f1', folder_id: 'dest' },
+      { f1: { ...mine, parents: ['old1'] }, dest: myFolder, old1: 401 },
+    ],
+  ])('%s: a sign-in error in the preview lookup fails the call', async (tool, args, files) => {
+    const seen = writes();
+    server.use(...lookups(files));
+    const { text, isError } = await call(tool, args);
+    expect(isError).toBe(true);
+    expect(text).toBe(reauthCopy(new URL('https://google-mcp.example.com')));
+    expect(seen.count).toBe(0);
   });
 });

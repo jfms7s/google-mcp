@@ -63,7 +63,7 @@ These need a `modify` token. A `read` token never sees them in its tool list, an
 
 #### Confirm and previews
 
-`confirm` is a boolean, and only `true` carries out an outward-facing action. With `false`, or left out, the tool sends and changes nothing and returns `{ "preview": …, "requires": "confirm: true" }`, where the preview is what would go out (recipients, subject, body, the event and who would be notified, or the Drive change and who can see it). Call it again with `confirm: true` to do it. Anything that isn't a boolean is rejected.
+`confirm` is a boolean, and only `true` carries out an outward-facing action. With `false`, or left out, the tool sends and changes nothing and returns `{ "preview": …, "requires": "confirm: true" }`, where the preview describes what would go out (recipients, subject, body, the event and who would be notified, or the Drive change and who can see it). For an upload or content update it gives the size, and the text when the new content is UTF-8, `content_base64` included; of a text over 4,000 characters it shows the first and last 2,000 and how many are left out, and other binary content is given only as its size. Call it again with `confirm: true` to do it. Anything that isn't a boolean is rejected.
 
 `confirm` is set by the model, not by a person. A model that is fooled by hidden instructions in a mail or document can set it too, so clients that run unattended should hold `read` tokens.
 
@@ -78,7 +78,7 @@ The tools that take `confirm`:
 
 Other tools take no `confirm`.
 
-In Drive, something counts as private only when Google reports it as not shared and owned by the person. If Google doesn't say, or the lookup fails, `confirm` is needed; items in shared drives are in this group. The preview lists who can see each such item, or says that this couldn't be determined: Google gives the full list only to people who may share the item. A lookup the write itself depends on (the destination and the item in a move, the file in a content update) fails the call instead.
+In Drive, something counts as private only when Google reports it as not shared and owned by the person. If Google doesn't say, or the lookup fails, `confirm` is needed; items in shared drives are in this group. The preview lists who can see each such item, or says that this couldn't be determined: Google gives the full list only to people who may share the item. A lookup the write itself depends on (the destination and the item in a move, the file in a content update) fails the call instead, and so does any lookup that says the Google sign-in was revoked or expired.
 
 Other things to know:
 

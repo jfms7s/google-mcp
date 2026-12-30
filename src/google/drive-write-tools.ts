@@ -3,16 +3,16 @@ import type { drive_v3 } from '@googleapis/drive';
 import { z } from 'zod';
 import { confirmed, confirmInput } from '../confirm.js';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
-import { clip } from '../text.js';
 import type { ToolFactory } from '../tools.js';
 import { driveApi, FILE_FIELDS, FOLDER, MB, mbText, shapeFile } from './drive-common.js';
-import { InvalidInput } from './errors.js';
+import { InvalidInput, isReauth } from './errors.js';
 
 const UPLOAD_LIMIT_MB = 5;
 const NAME_MAX = 255;
 // Every native Google type (Docs, Sheets, Slides, Forms, folders, shortcuts, ...).
 const GOOGLE_APPS = 'application/vnd.google-apps.';
 const PREVIEW_CONTENT_CHARS = 4_000;
+const FOLDER_MOVE_NOTE = 'This is a folder: its contents go with it.';
 // What a lookup asks for to tell who can see a file or folder.
 const VISIBILITY_FIELDS =
   'name, shared, ownedByMe, owners(emailAddress), permissions(type, role, emailAddress, domain, allowFileDiscovery, deleted)';
@@ -93,15 +93,31 @@ function exposure({ target, id, found }: Looked, me: string) {
   };
 }
 
-/** What a preview shows of the new bytes: their size, and the text when it was given as text. */
-const contentPreview = (content: string | undefined, bytes: Buffer) => ({
-  size_bytes: bytes.length,
-  ...(content === undefined
-    ? {}
-    : {
-        content: clip(content, 0, PREVIEW_CONTENT_CHARS, () => 'the whole content is written').text,
-      }),
-});
+/** The bytes as text, or undefined when they aren't valid UTF-8. */
+function utf8Text(bytes: Buffer): string | undefined {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A long text's head and tail, so that text added at the end still shows. */
+function headAndTail(text: string): string {
+  const left = text.length - PREVIEW_CONTENT_CHARS;
+  if (left <= 0) return text;
+  const half = PREVIEW_CONTENT_CHARS / 2;
+  return `${text.slice(0, half)}\n…[${left} characters left out; the whole content is written]…\n${text.slice(-half)}`;
+}
+
+/** What a preview shows of the new bytes: their size, and the text when they are UTF-8. */
+const contentPreview = (content: string | undefined, bytes: Buffer) => {
+  const text = content ?? utf8Text(bytes);
+  return {
+    size_bytes: bytes.length,
+    ...(text === undefined ? {} : { content: headAndTail(text) }),
+  };
+};
 
 export const driveWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
   const api = driveApi(ctx.auth);
@@ -111,7 +127,10 @@ export const driveWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
   const mimeFor = (input: { content?: string | undefined; mime_type?: string | undefined }) =>
     input.mime_type ?? (input.content === undefined ? 'application/octet-stream' : 'text/plain');
 
-  /** A lookup only for the preview: a failure means confirm is needed, not an error. */
+  /**
+   * A lookup only for the preview: a failure means confirm is needed, not an error.
+   * A sign-in error is rethrown, so the caller hears of it and the cached client is dropped.
+   */
   const look = async (target: Target, id: string): Promise<Looked> => ({
     target,
     id,
@@ -119,7 +138,10 @@ export const driveWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
       .get({ fileId: id, supportsAllDrives: true, fields: VISIBILITY_FIELDS })
       .then(
         (r) => r.data,
-        () => undefined,
+        (error: unknown) => {
+          if (isReauth(error)) throw error;
+          return undefined;
+        },
       ),
   });
 
@@ -260,7 +282,7 @@ export const driveWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
         const current = await api.files.get({
           fileId: file_id,
           supportsAllDrives: true,
-          fields: `id, parents, ${VISIBILITY_FIELDS}`,
+          fields: `id, mimeType, parents, ${VISIBILITY_FIELDS}`,
         });
         const parents = current.data.parents ?? [];
         const remove = parents.filter((p) => p !== folder_id);
@@ -276,7 +298,15 @@ export const driveWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
             { target: 'destination folder', id: folder_id, found: target.data },
             ...(await Promise.all(remove.map((id) => look('current folder', id)))),
           ],
-          details: { action: 'move', file_id, folder_id, removes_from: remove },
+          details: {
+            action: 'move',
+            file_id,
+            name: current.data.name ?? '',
+            mime_type: current.data.mimeType ?? '',
+            ...(current.data.mimeType === FOLDER ? { note: FOLDER_MOVE_NOTE } : {}),
+            folder_id,
+            removes_from: remove,
+          },
           run: async () => {
             const { data } = await api.files.update({
               ...common,
