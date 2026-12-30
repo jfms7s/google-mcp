@@ -111,6 +111,13 @@ function create(seen: Seen, url: string) {
   });
 }
 
+/** What Drive says about a file only the person can see. */
+const PRIVATE = { shared: false, ownedByMe: true };
+
+/** A files.get handler for a folder only the person can see. */
+const own = (id: string) =>
+  http.get(`${API}/files/${id}`, () => HttpResponse.json({ id, mimeType: FOLDER, ...PRIVATE }));
+
 describe('uploadBytes', () => {
   it('needs exactly one of content and content_base64', () => {
     expect(() => uploadBytes({})).toThrow('Give content or content_base64.');
@@ -136,7 +143,7 @@ describe('uploadBytes', () => {
 describe('drive_create_folder', () => {
   it('creates a folder in the given parent', async () => {
     const seen: Seen = { calls: 0 };
-    server.use(create(seen, `${API}/files`));
+    server.use(own('p1'), create(seen, `${API}/files`));
     const { data, isError } = await call('drive_create_folder', { name: 'Docs', parent_id: 'p1' });
     expect(isError).toBe(false);
     expect(seen.body).toEqual({ name: 'Docs', mimeType: FOLDER, parents: ['p1'] });
@@ -146,7 +153,7 @@ describe('drive_create_folder', () => {
 
   it('defaults the parent to root and checks the name length', async () => {
     const seen: Seen = { calls: 0 };
-    server.use(create(seen, `${API}/files`));
+    server.use(own('root'), create(seen, `${API}/files`));
     await call('drive_create_folder', { name: 'Docs' });
     expect(seen.body).toMatchObject({ parents: ['root'] });
     for (const name of ['', 'x'.repeat(256)]) {
@@ -158,6 +165,7 @@ describe('drive_create_folder', () => {
   it('503 is posted once and returns the write copy', async () => {
     let posts = 0;
     server.use(
+      own('root'),
       http.post(`${API}/files`, () => {
         posts += 1;
         return new HttpResponse(null, { status: 503 });
@@ -173,7 +181,7 @@ describe('drive_create_folder', () => {
 describe('drive_upload', () => {
   it('upload text lands in the given parent with text/plain', async () => {
     const seen: Seen = { calls: 0 };
-    server.use(create(seen, `${UPLOAD}/files`));
+    server.use(own('p1'), create(seen, `${UPLOAD}/files`));
     const { data, isError } = await call('drive_upload', {
       name: 'notes.txt',
       parent_id: 'p1',
@@ -189,7 +197,7 @@ describe('drive_upload', () => {
 
   it('upload base64 round-trips bytes', async () => {
     const seen: Seen = { calls: 0 };
-    server.use(create(seen, `${UPLOAD}/files`));
+    server.use(own('root'), create(seen, `${UPLOAD}/files`));
     const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
     const { isError } = await call('drive_upload', {
       name: 'blob.bin',
@@ -203,7 +211,7 @@ describe('drive_upload', () => {
 
   it('honours mime_type', async () => {
     const seen: Seen = { calls: 0 };
-    server.use(create(seen, `${UPLOAD}/files`));
+    server.use(own('root'), create(seen, `${UPLOAD}/files`));
     await call('drive_upload', { name: 'a.csv', content: 'a,b', mime_type: 'text/csv' });
     expect(seen.upload?.mediaType).toBe('text/csv');
   });
@@ -241,6 +249,7 @@ describe('drive_rename', () => {
   it('rename sends only { name }', async () => {
     const seen: { body?: Record<string, unknown>; calls: number } = { calls: 0 };
     server.use(
+      own('f1'),
       http.patch(`${API}/files/f1`, async ({ request }) => {
         seen.calls += 1;
         seen.body = (await request.json()) as Record<string, unknown>;
@@ -258,11 +267,19 @@ describe('drive_rename', () => {
 describe('drive_move', () => {
   const moveHandlers = (targetMime: string, patch: { query?: URLSearchParams; body?: unknown }) => [
     http.get(`${API}/files/dest`, () =>
-      HttpResponse.json({ id: 'dest', name: 'Dest', mimeType: targetMime }),
+      HttpResponse.json({ id: 'dest', name: 'Dest', mimeType: targetMime, ...PRIVATE }),
     ),
     http.get(`${API}/files/f1`, () =>
-      HttpResponse.json({ id: 'f1', name: 'F', mimeType: 'text/plain', parents: ['old1', 'old2'] }),
+      HttpResponse.json({
+        id: 'f1',
+        name: 'F',
+        mimeType: 'text/plain',
+        parents: ['old1', 'old2'],
+        ...PRIVATE,
+      }),
     ),
+    own('old1'),
+    own('old2'),
     http.patch(`${API}/files/f1`, async ({ request }) => {
       patch.query = new URL(request.url).searchParams;
       patch.body = await request.text();
@@ -287,9 +304,10 @@ describe('drive_move', () => {
     parents: string[] | undefined,
     patch: { calls: number; query?: URLSearchParams },
   ) => [
-    http.get(`${API}/files/dest`, () => HttpResponse.json({ id: 'dest', mimeType: FOLDER })),
+    own('dest'),
+    own('old1'),
     http.get(`${API}/files/f1`, () =>
-      HttpResponse.json({ id: 'f1', name: 'F', mimeType: 'text/plain', parents }),
+      HttpResponse.json({ id: 'f1', name: 'F', mimeType: 'text/plain', parents, ...PRIVATE }),
     ),
     http.patch(`${API}/files/f1`, ({ request }) => {
       patch.calls += 1;
@@ -374,7 +392,7 @@ describe('drive_update_content', () => {
     const seen: { media?: Buffer; type?: string; query?: URLSearchParams } = {};
     server.use(
       http.get(`${API}/files/f1`, () =>
-        HttpResponse.json({ id: 'f1', name: 'a.txt', mimeType: 'text/plain' }),
+        HttpResponse.json({ id: 'f1', name: 'a.txt', mimeType: 'text/plain', ...PRIVATE }),
       ),
       http.patch(`${UPLOAD}/files/f1`, async ({ request }) => {
         seen.query = new URL(request.url).searchParams;
@@ -408,7 +426,7 @@ describe('drive_update_content', () => {
     const seen: { type?: string } = {};
     server.use(
       http.get(`${API}/files/pdf`, () =>
-        HttpResponse.json({ id: 'pdf', mimeType: 'application/pdf' }),
+        HttpResponse.json({ id: 'pdf', mimeType: 'application/pdf', ...PRIVATE }),
       ),
       http.patch(`${UPLOAD}/files/pdf`, ({ request }) => {
         seen.type = request.headers.get('content-type') ?? '';
@@ -430,5 +448,271 @@ describe('drive_update_content', () => {
     });
     expect(isError).toBe(true);
     expect(text).toBe('File is 5 MB, over the 5 MB upload limit.');
+  });
+});
+
+describe('writes others can see need confirm', () => {
+  const UNDETERMINED = "Who else can see this couldn't be determined.";
+
+  const sharedMeta = {
+    name: 'Team',
+    shared: true,
+    ownedByMe: true,
+    permissions: [
+      { type: 'user', role: 'owner', emailAddress: 'me@example.com' },
+      { type: 'user', role: 'writer', emailAddress: 'zoe@example.com' },
+      { type: 'domain', role: 'reader', domain: 'example.org' },
+      { type: 'anyone', role: 'reader' },
+      { type: 'user', role: 'reader', emailAddress: 'gone@example.com', deleted: true },
+    ],
+  };
+  const sharedWith = [
+    'zoe@example.com (writer)',
+    'everyone at example.org (reader)',
+    'anyone with the link (reader)',
+  ];
+
+  type Lookup = Record<string, unknown> | number;
+
+  /** files.get for each id: its metadata, or an HTTP error status. */
+  const lookups = (files: Record<string, Lookup>) =>
+    Object.entries(files).map(([id, meta]) =>
+      http.get(`${API}/files/${id}`, () =>
+        typeof meta === 'number'
+          ? new HttpResponse(null, { status: meta })
+          : HttpResponse.json({ id, ...meta }),
+      ),
+    );
+
+  /** Counts every request that would change something in Drive. */
+  function writes(): { count: number } {
+    const seen = { count: 0 };
+    const hit = () => {
+      seen.count += 1;
+      return HttpResponse.json({ id: 'w1', name: 'W' });
+    };
+    server.use(
+      http.post(`${API}/files`, hit),
+      http.post(`${UPLOAD}/files`, hit),
+      http.patch(`${API}/files/:id`, hit),
+      http.patch(`${UPLOAD}/files/:id`, hit),
+    );
+    return seen;
+  }
+
+  const file = { name: 'F', mimeType: 'text/plain' };
+  const folder = { name: 'Dir', mimeType: FOLDER };
+  const mine = { ...file, ...PRIVATE };
+  const myFolder = { ...folder, ...PRIVATE };
+
+  /** Each tool with the one target under test; everything else is private. */
+  const cases: {
+    what: string;
+    tool: string;
+    args: Record<string, unknown>;
+    target: string;
+    id: string;
+    meta: Record<string, unknown>;
+    others: Record<string, Lookup>;
+  }[] = [
+    {
+      what: 'create folder in a parent',
+      tool: 'drive_create_folder',
+      args: { name: 'n', parent_id: 'p1' },
+      target: 'parent folder',
+      id: 'p1',
+      meta: folder,
+      others: {},
+    },
+    {
+      what: 'create folder in the default root',
+      tool: 'drive_create_folder',
+      args: { name: 'n' },
+      target: 'parent folder',
+      id: 'root',
+      meta: folder,
+      others: {},
+    },
+    {
+      what: 'upload into a parent',
+      tool: 'drive_upload',
+      args: { name: 'n', content: 'secret', parent_id: 'p1' },
+      target: 'parent folder',
+      id: 'p1',
+      meta: folder,
+      others: {},
+    },
+    {
+      what: 'upload into an explicit root',
+      tool: 'drive_upload',
+      args: { name: 'n', content: 'secret', parent_id: 'root' },
+      target: 'parent folder',
+      id: 'root',
+      meta: folder,
+      others: {},
+    },
+    {
+      what: 'rename',
+      tool: 'drive_rename',
+      args: { file_id: 'f1', name: 'n' },
+      target: 'file',
+      id: 'f1',
+      meta: file,
+      others: {},
+    },
+    {
+      what: 'move of a file',
+      tool: 'drive_move',
+      args: { file_id: 'f1', folder_id: 'dest' },
+      target: 'file',
+      id: 'f1',
+      meta: { ...file, parents: ['old1'] },
+      others: { dest: myFolder, old1: myFolder },
+    },
+    {
+      what: 'move into a destination',
+      tool: 'drive_move',
+      args: { file_id: 'f1', folder_id: 'dest' },
+      target: 'destination folder',
+      id: 'dest',
+      meta: folder,
+      others: { f1: { ...mine, parents: ['old1'] }, old1: myFolder },
+    },
+    {
+      what: 'move out of a folder',
+      tool: 'drive_move',
+      args: { file_id: 'f1', folder_id: 'dest' },
+      target: 'current folder',
+      id: 'old2',
+      meta: folder,
+      others: { f1: { ...mine, parents: ['old1', 'old2'] }, dest: myFolder, old1: myFolder },
+    },
+    {
+      what: 'content update',
+      tool: 'drive_update_content',
+      args: { file_id: 'f1', content: 'secret' },
+      target: 'file',
+      id: 'f1',
+      meta: file,
+      others: {},
+    },
+  ];
+
+  describe.each(cases)('$what', ({ tool, args, target, id, meta, others }) => {
+    const setup = (found: Lookup) => {
+      const seen = writes();
+      server.use(...lookups({ ...others, [id]: found }));
+      return seen;
+    };
+
+    it('shared: previews who can see it and writes nothing', async () => {
+      const seen = setup({ ...meta, ...sharedMeta });
+      for (const confirm of [undefined, false]) {
+        const { data, isError } = await call(tool, { ...args, confirm });
+        expect(isError).toBe(false);
+        expect(data.requires).toBe('confirm: true');
+        expect(data.preview.visibility).toEqual([
+          { target, id, name: 'Team', visible_to: sharedWith },
+        ]);
+      }
+      expect(seen.count).toBe(0);
+    });
+
+    it("owned by someone else: names the owner and says the rest isn't known", async () => {
+      const seen = setup({
+        ...meta,
+        shared: true,
+        ownedByMe: false,
+        owners: [{ emailAddress: 'boss@example.com' }],
+      });
+      const { data } = await call(tool, args);
+      expect(data.preview.visibility).toEqual([
+        { target, id, name: meta.name, visible_to: ['boss@example.com'], note: UNDETERMINED },
+      ]);
+      expect(seen.count).toBe(0);
+    });
+
+    it.each([
+      ['shared is missing', { ownedByMe: true }],
+      ['ownedByMe is missing', { shared: false }],
+      ['not owned, though not shared', { shared: false, ownedByMe: false }],
+    ])('%s: needs confirm', async (_, flags) => {
+      const seen = setup({ ...meta, ...flags });
+      const { data } = await call(tool, args);
+      expect(data.requires).toBe('confirm: true');
+      expect(data.preview.visibility).toMatchObject([{ target, id, note: UNDETERMINED }]);
+      expect(seen.count).toBe(0);
+    });
+
+    it('confirm: true writes once', async () => {
+      const seen = setup({ ...meta, ...sharedMeta });
+      const { data, isError } = await call(tool, { ...args, confirm: true });
+      expect(isError).toBe(false);
+      expect(data).toMatchObject({ id: 'w1' });
+      expect(seen.count).toBe(1);
+    });
+
+    it('private: writes at once, without confirm', async () => {
+      const seen = setup({ ...meta, ...PRIVATE });
+      const { data, isError } = await call(tool, args);
+      expect(isError).toBe(false);
+      expect(data).toMatchObject({ id: 'w1' });
+      expect(seen.count).toBe(1);
+    });
+  });
+
+  // The other lookups are needed to make the write at all, so their failure is an error.
+  it.each(cases.filter((c) => c.tool !== 'drive_update_content' && c.tool !== 'drive_move'))(
+    '$what: a failed lookup needs confirm',
+    async ({ tool, args, target, id }) => {
+      const seen = writes();
+      server.use(...lookups({ [id]: 404 }));
+      const { data } = await call(tool, args);
+      expect(data.preview.visibility).toEqual([
+        { target, id, name: '', visible_to: [], note: UNDETERMINED },
+      ]);
+      expect(seen.count).toBe(0);
+    },
+  );
+
+  it('a failed lookup of the old folder needs confirm', async () => {
+    const seen = writes();
+    server.use(...lookups({ f1: { ...mine, parents: ['old1'] }, dest: myFolder, old1: 503 }));
+    const { data } = await call('drive_move', { file_id: 'f1', folder_id: 'dest' });
+    expect(data.preview.visibility).toEqual([
+      { target: 'current folder', id: 'old1', name: '', visible_to: [], note: UNDETERMINED },
+    ]);
+    expect(seen.count).toBe(0);
+  });
+
+  it.each([
+    ['drive_move', { file_id: 'f1', folder_id: 'dest' }, { dest: 404 }],
+    ['drive_move', { file_id: 'f1', folder_id: 'dest' }, { dest: myFolder, f1: 404 }],
+    ['drive_update_content', { file_id: 'f1', content: 'x' }, { f1: 404 }],
+  ])('%s: a lookup the write depends on fails it', async (tool, args, files) => {
+    const seen = writes();
+    server.use(...lookups(files));
+    expect((await call(tool, args)).isError).toBe(true);
+    expect(seen.count).toBe(0);
+  });
+
+  it('previews what would be written', async () => {
+    server.use(...lookups({ p1: { ...folder, ...sharedMeta }, f1: { ...file, ...sharedMeta } }));
+    const upload = await call('drive_upload', { name: 'n', content: 'secret', parent_id: 'p1' });
+    expect(upload.data.preview).toMatchObject({
+      action: 'upload',
+      name: 'n',
+      parent_id: 'p1',
+      mime_type: 'text/plain',
+      size_bytes: 6,
+      content: 'secret',
+    });
+    const long = await call('drive_update_content', { file_id: 'f1', content: 'a'.repeat(5000) });
+    expect(long.data.preview.content).toContain('1000 more characters');
+    const binary = await call('drive_update_content', { file_id: 'f1', content_base64: 'YQ==' });
+    expect(binary.data.preview).toMatchObject({ action: 'update_content', size_bytes: 1 });
+    expect(binary.data.preview).not.toHaveProperty('content');
+    const rename = await call('drive_rename', { file_id: 'f1', name: 'n' });
+    expect(rename.data.preview).toMatchObject({ action: 'rename', file_id: 'f1', name: 'n' });
   });
 });

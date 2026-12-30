@@ -14,7 +14,13 @@ const tools = buildTools(ctx);
 /** The tools whose action reaches other people, and so take `confirm`. */
 const OUTWARD = [
   'calendar_create_event',
+  'calendar_respond_event',
   'calendar_update_event',
+  'drive_create_folder',
+  'drive_move',
+  'drive_rename',
+  'drive_update_content',
+  'drive_upload',
   'gmail_forward',
   'gmail_reply',
   'gmail_send',
