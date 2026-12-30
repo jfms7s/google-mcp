@@ -1,7 +1,44 @@
 import { convert } from 'html-to-text';
+import { Parser } from 'htmlparser2';
+
+// Real mail stays far below both. 500 is also where browsers stop nesting.
+const MAX_DEPTH = 500;
+// Each output line of a nested quote or list is indented by its depth, so depth
+// times lines bounds how large the text can grow.
+const MAX_DEPTH_WEIGHT = 10_000_000;
+
+/**
+ * Whether converting would overflow the stack, block the event loop or run out of
+ * memory. Stops reading at the first excess, so the check itself stays cheap.
+ */
+function nestsTooDeeply(html: string): boolean {
+  let depth = 0;
+  let weight = 0;
+  let excess = false;
+  const add = (lines: number): void => {
+    weight += depth * lines;
+    if (depth > MAX_DEPTH || weight > MAX_DEPTH_WEIGHT) {
+      excess = true;
+      parser.pause();
+    }
+  };
+  const parser = new Parser({
+    onopentagname: () => {
+      depth += 1;
+      add(1);
+    },
+    ontext: (text) => add(text.split('\n').length),
+    onclosetag: () => {
+      depth -= 1;
+    },
+  });
+  parser.write(html);
+  return excess;
+}
 
 /** Readable text from an HTML mail body: no images, links kept as "text [url]". */
 export function htmlToPlain(html: string): string {
+  if (nestsTooDeeply(html)) return '[HTML body not shown: elements are nested too deeply]';
   return convert(html, {
     wordwrap: false,
     selectors: [
