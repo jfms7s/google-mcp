@@ -418,6 +418,7 @@ describe('calendar_respond_event', () => {
       event_id: 'ev1',
       response: 'tentative',
       comment: 'maybe',
+      confirm: true,
     });
     expect(seen.sendUpdates).toBe('all');
     expect(seen.body).toEqual({
@@ -427,6 +428,43 @@ describe('calendar_respond_event', () => {
         invited.attendees[2],
       ],
     });
+  });
+
+  it('a reply with a comment only previews, naming who can see it', async () => {
+    const seen = stored(invited);
+    for (const confirm of [undefined, false]) {
+      const { data } = await call('calendar_respond_event', {
+        event_id: 'ev1',
+        response: 'declined',
+        comment: 'private note',
+        confirm,
+      });
+      expect(data).toEqual({
+        preview: {
+          action: 'respond_event',
+          event_id: 'ev1',
+          calendar_id: 'primary',
+          summary: invited.summary,
+          response: 'declined',
+          comment: 'private note',
+          organizer: 'boss@example.com',
+          visible_to: ['boss@example.com', 'zoe@example.com'],
+          note: 'Anyone who can read a calendar holding this event may see the comment too.',
+        },
+        requires: 'confirm: true',
+      });
+    }
+    expect(seen.calls).toBe(0);
+  });
+
+  it('a reply without a comment is sent at once', async () => {
+    const seen = stored(invited);
+    const { isError } = await call('calendar_respond_event', {
+      event_id: 'ev1',
+      response: 'accepted',
+    });
+    expect(isError).toBe(false);
+    expect(seen.calls).toBe(1);
   });
 
   it('respond comment over 1000 characters is refused before any request', async () => {

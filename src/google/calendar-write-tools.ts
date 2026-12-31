@@ -293,18 +293,19 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
 
     defineTool({
       name: 'calendar_respond_event',
-      description: `Answers an invitation for the person: accepted, declined or tentative, with an optional comment. The organizer is told. Only works on events the person is a guest on. ${UNTRUSTED_NOTE}`,
+      description: `Answers an invitation for the person: accepted, declined or tentative, with an optional comment. The organizer is told. Only works on events the person is a guest on. A comment is read by others, so it needs confirm: true; without it nothing is sent and the result is a preview naming who can see it. ${UNTRUSTED_NOTE}`,
       inputSchema: {
         event_id: z.string().describe('Event id from calendar_list_events'),
         calendar_id: calendarId,
         response: z.enum(['accepted', 'declined', 'tentative']).describe('The answer'),
         comment: z.string().max(COMMENT_MAX).optional().describe(`Up to ${COMMENT_MAX} characters`),
+        confirm: confirmInput,
       },
       annotations: { ...write, idempotentHint: true },
       service: 'calendar',
       level: 'modify',
       untrusted: true,
-      handler: async ({ event_id, calendar_id, response, comment }) => {
+      handler: async ({ event_id, calendar_id, response, comment, confirm }) => {
         const id = calendar_id ?? 'primary';
         const { data: event } = await api.events.get({ calendarId: id, eventId: event_id });
         const guests = event.attendees ?? [];
@@ -315,13 +316,33 @@ export const calendarWriteTools: ToolFactory = (ctx): ToolDefinition[] => {
             ? { ...a, responseStatus: response, ...(comment === undefined ? {} : { comment }) }
             : a,
         );
-        const { data } = await api.events.patch({
-          calendarId: id,
-          eventId: event_id,
-          sendUpdates: 'all',
-          requestBody: { attendees },
+        const organizer = event.organizer?.email ?? '';
+        return confirmed({
+          needed: Boolean(comment),
+          confirm,
+          preview: () => ({
+            action: 'respond_event',
+            event_id,
+            calendar_id: id,
+            summary: event.summary ?? '',
+            response,
+            comment,
+            organizer,
+            visible_to: [
+              ...new Set([...others([{ email: organizer }], me), ...others(guests, me)]),
+            ],
+            note: 'Anyone who can read a calendar holding this event may see the comment too.',
+          }),
+          run: async () => {
+            const { data } = await api.events.patch({
+              calendarId: id,
+              eventId: event_id,
+              sendUpdates: 'all',
+              requestBody: { attendees },
+            });
+            return shapeEvent(data, id);
+          },
         });
-        return shapeEvent(data, id);
       },
     }),
   ];

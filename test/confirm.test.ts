@@ -59,7 +59,7 @@ describe('confirmInput', () => {
 
   it('carries the description', () => {
     expect(confirmInput.description).toBe(
-      'Must be true to carry it out; without it the tool only returns a preview of exactly what would go out',
+      'Must be true to carry it out; without it the tool only returns a preview of what would go out (long text may be shortened and binary content given only as its size)',
     );
   });
 });
